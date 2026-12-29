@@ -1,0 +1,2687 @@
+    // =========================================================================
+    // 4. MODUŁ ANALIZY PARTII (#analysisView)
+    // =========================================================================
+    const AnalysisApp = (() => {
+      const SAMPLE_PGN = `[Event "Partia Operowa w Paryżu"]
+[Site "Paryż"]
+[Date "1858.11.02"]
+[White "Paul Morphy"]
+[Black "Książę Brunszwicki & Hrabia Isouard"]
+[Result "1-0"]
+
+1. e4 e5 2. Nf3 d6 3. d4 Bg4 4. dxe5 Bxf3 5. Qxf3 dxe5 6. Bc4 Nf6 7. Qb3 Qe7 8. Nc3 c6 9. Bg5 b5 10. Nxb5 cxb5 11. Bxb5+ Nbd7 12. O-O-O Rd8 13. Rxd7 Rxd7 14. Rd1 Qe6 15. Bxd7+ Nxd7 16. Qb8+ Nxb8 17. Rd8# 1-0`;
+
+      const CATEGORIES = {
+        book:       { label: "Teoria",         sym: "book", color: "#a88865", bg: "rgba(168, 136, 101, 0.22)" },
+        brilliant:  { label: "Genialny",       sym: "!!",   color: "#1baca6", bg: "rgba(27, 172, 166, 0.24)" },
+        great:      { label: "Świetny",        sym: "!",    color: "#5c8bb0", bg: "rgba(92, 139, 176, 0.24)" },
+        best:       { label: "Najlepszy",      sym: "★",    color: "#96bc4b", bg: "rgba(150, 188, 75, 0.22)" },
+        excellent:  { label: "Znakomity",      sym: "✓",    color: "#81b64c", bg: "rgba(129, 182, 76, 0.18)" },
+        good:       { label: "Dobry",          sym: "✓",    color: "#6b9342", bg: "rgba(107, 147, 66, 0.18)" },
+        inaccuracy: { label: "Niedokładność",  sym: "?!",   color: "#f7c631", bg: "rgba(247, 198, 49, 0.2)" },
+        mistake:    { label: "Błąd",           sym: "?",     color: "#ffa459", bg: "rgba(255, 164, 89, 0.22)" },
+        miss:       { label: "Przeoczenie",    sym: "wrong", color: "#ff7769", bg: "rgba(255, 119, 105, 0.24)" },
+        blunder:    { label: "Gruby błąd",     sym: "??",    color: "#ca3431", bg: "rgba(202, 52, 49, 0.25)" }
+      };
+
+      const STORAGE_KEY = "chess_hub_analysis_v1";
+      const el = id => document.getElementById(id);
+
+      const savedStore = (() => {
+        try {
+          const raw = localStorage.getItem(STORAGE_KEY);
+          const parsed = raw ? JSON.parse(raw) : null;
+          return parsed && Array.isArray(parsed.games) ? parsed : { games: [] };
+        } catch (_) { return { games: [] }; }
+      })();
+
+      let savedGames = savedStore.games;
+
+      function persistGames() {
+        try {
+          localStorage.setItem(STORAGE_KEY, JSON.stringify({ games: savedGames }));
+        } catch (_) {}
+        if (typeof AppRouter !== "undefined" && AppRouter.refreshDashboards) {
+          AppRouter.refreshDashboards();
+        }
+      }
+
+      function normalizePgnKey(pgn) {
+        return String(pgn || "").replace(/\s+/g, " ").trim();
+      }
+
+      function getMovesSignature(parsedMoves) {
+        return Array.isArray(parsedMoves)
+          ? parsedMoves.map(m => m.san).join(" ").trim()
+          : "";
+      }
+
+      function getSavedGameKey(game) {
+        if (!game) return "";
+        if (typeof game.movesKey === "string" && game.movesKey.trim()) {
+          return game.movesKey.trim();
+        }
+        if (typeof game.pgn === "string" && game.pgn.trim()) {
+          try {
+            return getMovesSignature(parsePgnText(game.pgn).parsedMoves);
+          } catch (_) {
+            return normalizePgnKey(game.pgn);
+          }
+        }
+        return "";
+      }
+
+      const state = {
+        positions: [new Position()],
+        moves: [], // [{ ply, side, san, move, evalBefore, evalAfter, mateAfter, bestMove, bestSan, pvMoves, pvSans, category, accuracy, wpLoss, note, openingMatch }]
+        headers: { White: "Białe", Black: "Czarne", Result: "*", Event: "" },
+        rawPgn: "",
+        currentGameId: null,
+        currentPly: 0,
+        flipped: false,
+        showArrow: true,
+        soundEnabled: true,
+        playTimer: null,
+        userSide: WHITE,
+        detectedOpening: null, // { line, matchedPly }
+        accuracy: { white: null, black: null, eloWhite: null, eloBlack: null },
+        variant: null, // { basePly, title, note, positions: [], moves: [], step: 0, evalWhite: 0, mateIn: null }
+        engineResult: null,
+        showEngineArrow: false,
+        analyzing: false,
+        cancelToken: 0,
+        drill: {
+          active: false,
+          sideFilter: WHITE,     // WHITE | BLACK | "both"
+          scopeFilter: "errors", // "errors" (domyślnie) | "all" (dobre i gorsze)
+          items: [],             // [{ moveIndex, status, attempts, solvedPos, solvedMove, solvedSan, solvedEval, solvedMate }]
+          index: 0,
+          selectedSq: -1,
+          correctSq: -1,
+          wrongSq: -1,
+          hintLevel: 0,          // 0 = brak, 1 = pole startowe, 2 = strzałka
+          viewingGameMove: false,
+          pendingPromo: null,
+          drag: null,
+          feedback: { type: "normal", text: "", actions: [] }
+        }
+      };
+
+      let variantReqToken = 0;
+      let engineReqToken = 0;
+      let drillReqToken = 0;
+      let drillBusy = false;
+
+      function resetAsyncUiButtons() {
+        const deepVarBtn = el("an-btnDeepenVariant");
+        if (deepVarBtn) {
+          deepVarBtn.disabled = false;
+          deepVarBtn.textContent = "⚡ Pogłęb wariant (głęb. 5)";
+        }
+        const deepDrillBtn = el("an-drillVarDeepen");
+        if (deepDrillBtn) {
+          deepDrillBtn.disabled = false;
+          deepDrillBtn.textContent = "⚡ Pogłęb";
+        }
+        const runEngBtn = el("an-btnRunEngine");
+        if (runEngBtn) runEngBtn.disabled = false;
+      }
+
+      function cancelDrillPending() {
+        drillReqToken++;
+        drillBusy = false;
+        const deepenBtn = el("an-drillVarDeepen");
+        if (deepenBtn) {
+          deepenBtn.disabled = false;
+          deepenBtn.textContent = "⚡ Pogłęb";
+        }
+      }
+
+      function sqName(sq) {
+        return "abcdefgh"[sq & 7] + (8 - (sq >> 3));
+      }
+
+      function getCurrentPosition() {
+        if (state.drill.active) {
+          const item = state.drill.items[state.drill.index];
+          if (!item) return state.positions[0];
+          if (item.solvedPos) {
+            if (state.drill.viewingGameMove) return state.positions[item.moveIndex + 1];
+            if (item.variant) return item.variant.positions[item.variant.step] || item.solvedPos;
+            return item.solvedPos;
+          }
+          return state.positions[item.moveIndex];
+        }
+        if (state.variant) return state.variant.positions[state.variant.step];
+        return state.positions[state.currentPly];
+      }
+
+      function getBadgeHtml(catKey, isBoard = false) {
+        const c = CATEGORIES[catKey] || CATEGORIES.good;
+        const inner = c.sym === "book"
+          ? BADGE_SVGS.book
+          : (c.sym === "✓" ? BADGE_SVGS.check : (c.sym === "wrong" ? BADGE_SVGS.wrong : c.sym));
+        const cls = isBoard ? "board-badge" : "badge-icon";
+        const textStyle = catKey === "inaccuracy" ? "color:#1b1a18;" : "";
+        return `<span class="${cls}" style="background:${c.color};${textStyle}" title="${c.label}">${inner}</span>`;
+      }
+
+      function computeCaptured(pos) {
+        const startCount = { 1: 8, 2: 2, 3: 2, 4: 2, 5: 1, 9: 8, 10: 2, 11: 2, 12: 2, 13: 1 };
+        const curCount = {};
+        let matW = 0, matB = 0;
+        for (let sq = 0; sq < 64; sq++) {
+          const pc = pos.board[sq];
+          if (!pc) continue;
+          curCount[pc] = (curCount[pc] || 0) + 1;
+          const pt = pieceType(pc);
+          if (pieceColor(pc) === WHITE) matW += PIECE_MAT_VAL[pt];
+          else matB += PIECE_MAT_VAL[pt];
+        }
+        // Białe zbite (do pokazania przy Czarnych) i Czarne zbite (do pokazania przy Białych)
+        const whiteLost = [], blackLost = [];
+        [5, 4, 3, 2, 1].forEach(pt => {
+          const wPc = makePiece(WHITE, pt), bPc = makePiece(BLACK, pt);
+          const wMissing = Math.max(0, (startCount[wPc] || 0) - (curCount[wPc] || 0));
+          const bMissing = Math.max(0, (startCount[bPc] || 0) - (curCount[bPc] || 0));
+          for (let i = 0; i < wMissing; i++) whiteLost.push(CAPTURED_UNICODE[wPc]);
+          for (let i = 0; i < bMissing; i++) blackLost.push(CAPTURED_UNICODE[bPc]);
+        });
+        return {
+          capturedByWhite: blackLost.join(""),
+          capturedByBlack: whiteLost.join(""),
+          diffWhite: matW - matB
+        };
+      }
+
+      function renderPlayerBars() {
+        const pos = getCurrentPosition();
+        const cap = computeCaptured(pos);
+        const topIsWhite = state.flipped;
+        const topName = topIsWhite ? (state.headers.White || "Białe") : (state.headers.Black || "Czarne");
+        const botName = topIsWhite ? (state.headers.Black || "Czarne") : (state.headers.White || "Białe");
+
+        el("an-topName").textContent = topName;
+        el("an-bottomName").textContent = botName;
+        el("an-topAvatar").className = "player-avatar " + (topIsWhite ? "avatar-white" : "avatar-black");
+        el("an-topAvatar").textContent = topIsWhite ? "B" : "C";
+        el("an-bottomAvatar").className = "player-avatar " + (topIsWhite ? "avatar-black" : "avatar-white");
+        el("an-bottomAvatar").textContent = topIsWhite ? "C" : "B";
+
+        el("an-topCaptured").textContent = topIsWhite ? cap.capturedByWhite : cap.capturedByBlack;
+        el("an-bottomCaptured").textContent = topIsWhite ? cap.capturedByBlack : cap.capturedByWhite;
+
+        const topDiff = topIsWhite ? cap.diffWhite : -cap.diffWhite;
+        const botDiff = -topDiff;
+        if (topDiff > 0) { el("an-topDiff").style.display = "inline-block"; el("an-topDiff").textContent = "+" + topDiff; }
+        else el("an-topDiff").style.display = "none";
+        if (botDiff > 0) { el("an-bottomDiff").style.display = "inline-block"; el("an-bottomDiff").textContent = "+" + botDiff; }
+        else el("an-bottomDiff").style.display = "none";
+      }
+
+      function renderEvalBar() {
+        let cpWhite = 30, mateIn = null;
+        if (state.drill.active) {
+          const item = state.drill.items[state.drill.index];
+          if (item) {
+            const rec = state.moves[item.moveIndex];
+            if (state.drill.viewingGameMove && rec) {
+              cpWhite = rec.evalAfter ?? 0;
+              mateIn = rec.mateAfter ?? null;
+            } else if (item.variant) {
+              cpWhite = item.variant.evals[item.variant.step] ?? item.solvedEval ?? 0;
+              mateIn = item.variant.mates[item.variant.step] ?? item.solvedMate ?? null;
+            } else if (item.solvedPos && item.solvedEval !== undefined) {
+              cpWhite = item.solvedEval;
+              mateIn = item.solvedMate ?? null;
+            } else if (rec) {
+              cpWhite = rec.evalBefore ?? 30;
+              mateIn = rec.mateBefore ?? null;
+            }
+          }
+        } else if (state.engineResult && state.showEngineArrow) {
+          cpWhite = state.engineResult.scoreWhite;
+          mateIn = state.engineResult.mateIn;
+        } else if (state.variant) {
+          cpWhite = state.variant.evals[state.variant.step] ?? 0;
+          mateIn = state.variant.mates[state.variant.step] ?? null;
+        } else if (state.currentPly > 0 && state.moves[state.currentPly - 1]) {
+          cpWhite = state.moves[state.currentPly - 1].evalAfter;
+          mateIn = state.moves[state.currentPly - 1].mateAfter;
+        }
+
+        const whitePct = evalToWhitePct(cpWhite, mateIn);
+        const topPct = state.flipped ? whitePct : (100 - whitePct);
+        const botPct = 100 - topPct;
+        const evalTop = el("an-evalBlack");
+        const evalBot = el("an-evalWhite");
+        evalTop.className = "eval-fill " + (state.flipped ? "eval-fill-white" : "eval-fill-black");
+        evalBot.className = "eval-fill " + (state.flipped ? "eval-fill-black" : "eval-fill-white");
+        evalTop.style.height = topPct.toFixed(1) + "%";
+        evalBot.style.height = botPct.toFixed(1) + "%";
+
+        const label = el("an-evalLabel");
+        label.textContent = formatEval(cpWhite, mateIn);
+        const whiteWinning = (mateIn !== null && mateIn !== 0) ? mateIn > 0 : cpWhite >= 0;
+        const showOnBottom = state.flipped ? !whiteWinning : whiteWinning;
+        if (showOnBottom) {
+          label.style.bottom = "4px";
+          label.style.top = "auto";
+          label.style.color = state.flipped ? "#f4f4ef" : "#161512";
+        } else {
+          label.style.top = "4px";
+          label.style.bottom = "auto";
+          label.style.color = state.flipped ? "#161512" : "#f4f4ef";
+        }
+      }
+
+      function renderBoard() {
+        const pos = getCurrentPosition();
+        const boardEl = el("an-chessboard");
+        const wrapper = el("an-boardWrapper");
+        el("analysisView").classList.toggle("drill-active", state.drill.active);
+        const inDrillVar = state.drill.active && !state.drill.viewingGameMove &&
+          !!(state.drill.items[state.drill.index]?.variant && state.drill.items[state.drill.index].variant.step > 1);
+        wrapper.classList.toggle("variant-active", (!state.drill.active && !!state.variant) || inDrillVar);
+
+        let lastMove = null;
+        let badgeSq = -1;
+        let badgeCat = null;
+        let selectedSq = -1;
+        let correctSq = -1;
+        let wrongSq = -1;
+        let hintFromSq = -1;
+        let legalTargets = null;
+
+        if (state.drill.active) {
+          const item = state.drill.items[state.drill.index];
+          if (item) {
+            const rec = state.moves[item.moveIndex];
+            if (item.solvedMove) {
+              if (state.drill.viewingGameMove && rec && rec.move) {
+                lastMove = rec.move;
+                wrongSq = rec.move.to;
+                badgeSq = rec.move.to;
+                badgeCat = rec.category;
+              } else if (item.variant) {
+                const st = item.variant.step;
+                if (st > 0) {
+                  lastMove = item.variant.moves[st - 1].move;
+                  if (st === 1) correctSq = lastMove.to;
+                } else if (item.moveIndex > 0) {
+                  lastMove = state.moves[item.moveIndex - 1].move;
+                }
+              } else {
+                lastMove = item.solvedMove;
+                correctSq = item.solvedMove.to;
+              }
+            } else if (item.moveIndex > 0) {
+              lastMove = state.moves[item.moveIndex - 1].move;
+            }
+            selectedSq = state.drill.selectedSq;
+            if (!state.drill.viewingGameMove) wrongSq = state.drill.wrongSq;
+            if (!item.solvedMove && state.drill.hintLevel >= 1) {
+              const targetHintMove = rec.bestMove || rec.move;
+              if (targetHintMove) hintFromSq = targetHintMove.from;
+            }
+            if (!item.solvedMove && selectedSq !== -1) {
+              legalTargets = new Map();
+              pos.generateLegalMoves(false)
+                .filter(m => m.from === selectedSq)
+                .forEach(m => legalTargets.set(m.to, m));
+            }
+          }
+        } else if (state.variant) {
+          if (state.variant.step > 0) {
+            lastMove = state.variant.moves[state.variant.step - 1].move;
+          }
+        } else if (state.currentPly > 0) {
+          const rec = state.moves[state.currentPly - 1];
+          lastMove = rec.move;
+          badgeSq = rec.move.to;
+          badgeCat = rec.category;
+        }
+
+        const checkSq = pos.inCheck(pos.turn) ? pos.kingSq[pos.turn] : -1;
+        SharedUtils.renderBoardGrid(boardEl, pos, {
+          flipped: state.flipped,
+          lastMove,
+          checkSq,
+          selectedSq,
+          correctSq,
+          wrongSq,
+          hintFromSq,
+          badgeSq,
+          badgeHtml: badgeCat ? getBadgeHtml(badgeCat, true) : "",
+          legalTargets,
+          setDataSq: state.drill.active
+        });
+
+        // Rysowanie strzałek (trening / silnik na żywo / lepszy ruch)
+        const arrows = [];
+        if (state.drill.active) {
+          const item = state.drill.items[state.drill.index];
+          const rec = item ? state.moves[item.moveIndex] : null;
+          if (rec) {
+            const bestTarget = rec.bestMove || rec.move;
+            if (bestTarget && !item.solvedMove && state.drill.hintLevel >= 2) {
+              arrows.push({ from: bestTarget.from, to: bestTarget.to, color: "#f7c631", width: 17, opacity: 0.92 });
+            } else if (item.solvedMove) {
+              const v = item.variant;
+              const onFirstStep = !v || v.step === 1;
+              const wasSolvedError = (item.status === "clean" || item.status === "retry") && ERROR_CATS.has(rec.category);
+              if (onFirstStep && wasSolvedError && rec.move && moveKey(item.solvedMove) !== moveKey(rec.move)) {
+                arrows.push({ from: rec.move.from, to: rec.move.to, color: "#f7c631", width: 16, opacity: 0.92 });
+              }
+              if (state.drill.viewingGameMove) {
+                arrows.push({ from: item.solvedMove.from, to: item.solvedMove.to, color: "#96bc4b", width: 15, opacity: 0.85 });
+              } else if (v && v.step < v.moves.length) {
+                const nextVarMv = v.moves[v.step].move;
+                arrows.push({ from: nextVarMv.from, to: nextVarMv.to, color: "#1baca6", width: 15, opacity: 0.85 });
+              } else if (onFirstStep && rec.bestMove && moveKey(item.solvedMove) !== moveKey(rec.bestMove)) {
+                arrows.push({ from: rec.bestMove.from, to: rec.bestMove.to, color: "#1baca6", width: 15, opacity: 0.78 });
+              }
+            }
+          }
+        } else if (state.showEngineArrow && state.engineResult && state.engineResult.bestMove) {
+          arrows.push({
+            from: state.engineResult.bestMove.from,
+            to: state.engineResult.bestMove.to,
+            color: "#4f9cf9",
+            width: 17,
+            opacity: 0.92
+          });
+        } else if (state.showArrow && !state.variant && state.currentPly > 0) {
+          const rec = state.moves[state.currentPly - 1];
+          if (rec && rec.bestMove && (rec.category === "blunder" || rec.category === "miss" || rec.category === "mistake" || rec.category === "inaccuracy")) {
+            arrows.push({
+              from: rec.bestMove.from,
+              to: rec.bestMove.to,
+              color: "#1baca6",
+              width: 16,
+              opacity: 0.88
+            });
+          } else if (rec && rec.bestMove && rec.move && moveKey(rec.bestMove) === moveKey(rec.move)) {
+            arrows.push({
+              from: rec.move.from,
+              to: rec.move.to,
+              color: "#96bc4b",
+              width: 15,
+              opacity: 0.65
+            });
+          }
+        } else if (state.showArrow && state.variant && state.variant.step < state.variant.moves.length) {
+          const nextMv = state.variant.moves[state.variant.step].move;
+          arrows.push({ from: nextMv.from, to: nextMv.to, color: "#1baca6", width: 15, opacity: 0.8 });
+        }
+        SharedUtils.renderSvgArrow(el("an-arrowLayer"), arrows, state.flipped);
+      }
+
+      function renderHeaderAndSummary() {
+        const hasMoves = state.moves.length > 0;
+        el("an-btnResetGame").style.display = hasMoves ? "inline-flex" : "none";
+        el("an-headerSideLegend").style.display = hasMoves ? "inline" : "none";
+        el("an-btnCopyPgn").disabled = !hasMoves;
+
+        const titleEl = el("an-gameTitleHeader");
+        if (!hasMoves) {
+          titleEl.innerHTML = `Analiza partii • <span style="color:var(--text-muted); font-weight:600;">Pozycja startowa</span>`;
+        } else if (state.detectedOpening) {
+          const op = state.detectedOpening.line;
+          titleEl.innerHTML = `${SharedUtils.escapeHtml(state.headers.White || "Białe")} – ${SharedUtils.escapeHtml(state.headers.Black || "Czarne")} • <button type="button" class="opening-header-link" data-open-trainer="${op.id}" title="Kliknij, aby ćwiczyć to otwarcie w Trenerze">${op.eco} ${SharedUtils.escapeHtml(op.name)}</button>`;
+        } else {
+          titleEl.textContent = `${state.headers.White || "Białe"} – ${state.headers.Black || "Czarne"} (${state.headers.Result || "*"})`;
+        }
+
+        // Pasek wykrytego otwarcia (klikalny -> Trener Otwarć)
+        const opBar = el("an-detectedOpeningBar");
+        if (hasMoves && state.detectedOpening) {
+          const op = state.detectedOpening.line;
+          opBar.classList.add("show");
+          opBar.innerHTML = `
+            <button type="button" class="opening-launch-btn" data-open-trainer="${op.id}" title="Przejdź do Trenera Otwarć z wczytanym debiutem ${SharedUtils.escapeHtml(op.name)}">
+              <span class="opening-launch-left">
+                <span class="eco-badge">${SharedUtils.escapeHtml(op.eco)}</span>
+                <span class="opening-launch-name">📚 ${SharedUtils.escapeHtml(op.name)}</span>
+              </span>
+              <span class="opening-launch-cta">Ćwicz w Trenerze →</span>
+            </button>
+          `;
+        } else {
+          opBar.classList.remove("show");
+          opBar.innerHTML = "";
+        }
+
+        // Dokładność i szacowane Elo
+        const accStrip = el("an-accuracyStrip");
+        if (hasMoves && state.accuracy.white !== null) {
+          accStrip.style.display = "grid";
+          const sides = [
+            { side: WHITE, name: state.headers.White || "Białe", acc: state.accuracy.white, elo: state.accuracy.eloWhite, dot: "acc-dot-w" },
+            { side: BLACK, name: state.headers.Black || "Czarne", acc: state.accuracy.black, elo: state.accuracy.eloBlack, dot: "acc-dot-b" }
+          ];
+          accStrip.innerHTML = sides.map(s => {
+            const color = s.acc >= 85 ? "#96bc4b" : (s.acc >= 70 ? "#f7c631" : "#ffa459");
+            const isUser = s.side === state.userSide;
+            return `
+              <div class="acc-card ${isUser ? "acc-selected" : ""}">
+                <div class="acc-card-top">
+                  <div class="acc-side">
+                    <span class="acc-dot ${s.dot}"></span>
+                    <span class="acc-side-name">${SharedUtils.escapeHtml(s.name)}</span>
+                    ${isUser ? `<span class="acc-you-tag">Ty</span>` : ""}
+                  </div>
+                  <span class="acc-pct" style="color:${color};">${s.acc.toFixed(1)}%</span>
+                </div>
+                <div class="acc-bar-track"><div class="acc-bar-fill" style="width:${Math.min(100, s.acc)}%; background:${color};"></div></div>
+                <div class="acc-card-bottom">
+                  <span>Est. siła gry</span>
+                  <span class="elo-pill">~${s.elo} Elo</span>
+                </div>
+              </div>
+            `;
+          }).join("");
+        } else {
+          accStrip.style.display = "none";
+        }
+
+        // Podsumowanie kategorii ruchów
+        const strip = el("an-summaryStrip");
+        if (!hasMoves) {
+          strip.innerHTML = `<span style="font-size:11.5px; color:var(--text-muted);">Brak wczytanej partii — kliknij „📥 Wklej PGN”, aby uruchomić pełną analizę.</span>`;
+          el("an-reportBar").style.display = "none";
+          return;
+        }
+
+        const counts = {};
+        Object.keys(CATEGORIES).forEach(k => counts[k] = [0, 0]);
+        state.moves.forEach(m => { if (counts[m.category]) counts[m.category][m.side]++; });
+
+        const order = ["brilliant", "great", "best", "book", "inaccuracy", "mistake", "miss", "blunder"];
+        strip.innerHTML = order.map(k => {
+          const [cw, cb] = counts[k];
+          if (cw === 0 && cb === 0 && (k === "brilliant" || k === "great")) return "";
+          const c = CATEGORIES[k];
+          const symHtml = c.sym === "book" ? BADGE_SVGS.book : (c.sym === "wrong" ? BADGE_SVGS.wrong : c.sym);
+          const textStyle = k === "inaccuracy" ? "color:#1b1a18;" : "";
+          return `
+            <span class="sum-chip" title="${c.label}: Białe ${cw} / Czarne ${cb}">
+              <span class="badge-icon" style="width:15px;height:15px;font-size:8.5px;background:${c.color};${textStyle}">${symHtml}</span>
+              <span class="cnt-w">${cw}</span><span class="cnt-sep">/</span><span class="cnt-b">${cb}</span>
+            </span>
+          `;
+        }).join("");
+
+        el("an-reportBar").style.display = state.drill.active ? "none" : "flex";
+        const uName = state.userSide === WHITE ? (state.headers.White || "Białe") : (state.headers.Black || "Czarne");
+        const uErrorsCount = state.moves.filter(m => m.side === state.userSide && ERROR_CATS.has(m.category)).length;
+        const errWord = uErrorsCount === 1
+          ? "błąd"
+          : (uErrorsCount % 10 >= 2 && uErrorsCount % 10 <= 4 && (uErrorsCount % 100 < 12 || uErrorsCount % 100 > 14))
+            ? "błędy"
+            : "błędów";
+        el("an-drillBtnSub").textContent = `${uName} • ${uErrorsCount} ${errWord} do poprawy`;
+      }
+
+      function renderCommentCard() {
+        const card = el("an-commentCard");
+        const moveName = el("an-commentMoveName");
+        const catPill = el("an-commentCatPill");
+        const evalPill = el("an-commentEvalPill");
+        const textEl = el("an-commentText");
+        const actionsEl = el("an-commentActions");
+        actionsEl.innerHTML = "";
+
+        if (state.variant) {
+          card.classList.add("variant-active");
+          const step = state.variant.step;
+          const mv = step > 0 ? state.variant.moves[step - 1] : null;
+          moveName.textContent = mv ? `Wariant: ${mv.label}` : `Początek wariantu`;
+          catPill.style.display = "inline-flex";
+          catPill.style.background = "rgba(27, 172, 166, 0.25)";
+          catPill.style.color = "#8bf2ec";
+          catPill.textContent = "Linia silnika";
+          evalPill.textContent = formatEval(state.variant.evals[step] ?? 0, state.variant.mates[step] ?? null);
+          textEl.textContent = state.variant.note;
+          return;
+        }
+
+        card.classList.remove("variant-active");
+        if (state.currentPly === 0 || state.moves.length === 0) {
+          moveName.textContent = "Pozycja startowa";
+          catPill.style.display = "none";
+          evalPill.textContent = "+0.3";
+          textEl.textContent = state.moves.length === 0
+            ? "Plansza jest gotowa w pozycji wyjściowej. Wklej zapis PGN lub listę ruchów, aby przeanalizować partię ruch po ruchu."
+            : "Użyj strzałek (← / →) lub kliknij dowolny ruch na liście, aby przejrzeć analizę partii.";
+          return;
+        }
+
+        const rec = state.moves[state.currentPly - 1];
+        const moveNum = Math.floor((rec.ply - 1) / 2) + 1;
+        const prefix = rec.side === WHITE ? `${moveNum}. ` : `${moveNum}... `;
+        const cat = CATEGORIES[rec.category] || CATEGORIES.good;
+
+        moveName.textContent = prefix + rec.san;
+        catPill.style.display = "inline-flex";
+        catPill.style.background = cat.bg;
+        catPill.style.color = cat.color;
+        catPill.textContent = cat.label;
+        evalPill.textContent = formatEval(rec.evalAfter, rec.mateAfter);
+        textEl.textContent = rec.note;
+
+        // Przycisk sprawdzenia lepszego wariantu jeśli to niedokładność / błąd / gruby błąd
+        if (rec.bestSan && rec.bestSan !== rec.san && (rec.category === "blunder" || rec.category === "miss" || rec.category === "mistake" || rec.category === "inaccuracy")) {
+          const btn = document.createElement("button");
+          btn.className = "btn btn-variant-cta";
+          const pvStr = rec.pvSans && rec.pvSans.length > 0 ? rec.pvSans.slice(0, 5).join(" ") : rec.bestSan;
+          btn.textContent = `🔍 Zobacz lepszy wariant: ${pvStr}`;
+          btn.addEventListener("click", () => enterVariantFromMove(rec));
+          actionsEl.appendChild(btn);
+        }
+
+        // Jeśli na tym półruchu wykryto teorię z naszej bazy, dodaj szybki link do Trenera
+        if (rec.openingMatch) {
+          const opBtn = document.createElement("button");
+          opBtn.type = "button";
+          opBtn.className = "opening-inline-chip";
+          opBtn.innerHTML = `♟️ Ćwicz „${SharedUtils.escapeHtml(rec.openingMatch.name)}” (${rec.openingMatch.eco}) w Trenerze →`;
+          opBtn.addEventListener("click", () => AppRouter.openInTrainer(rec.openingMatch.id, "train"));
+          actionsEl.appendChild(opBtn);
+        }
+      }
+
+      function renderEvalGraph() {
+        const svg = el("an-evalGraph");
+        const tpBox = el("an-turningPoints");
+        const n = state.moves.length;
+
+        if (n === 0) {
+          svg.innerHTML = `<line x1="0" y1="33" x2="400" y2="33" stroke="#3d3a35" stroke-dasharray="3 3"/>`;
+          tpBox.innerHTML = `<span style="font-size:11px; color:var(--text-muted);">Wykres oceny pozycji pojawi się po wczytaniu partii.</span>`;
+          return;
+        }
+
+        const w = 400, h = 66, mid = 33;
+        const pts = [{ ply: 0, pct: 52 }];
+        for (let i = 0; i < n; i++) {
+          pts.push({ ply: i + 1, pct: evalToWhitePct(state.moves[i].evalAfter, state.moves[i].mateAfter), cat: state.moves[i].category });
+        }
+
+        const coords = pts.map((p, i) => {
+          const x = (i / Math.max(1, n)) * w;
+          const y = h - (p.pct / 100) * h;
+          return { x, y, ply: p.ply, cat: p.cat };
+        });
+
+        const linePath = coords.map((pt, i) => `${i === 0 ? "M" : "L"}${pt.x.toFixed(1)},${pt.y.toFixed(1)}`).join(" ");
+        const areaWhite = `${linePath} L${w},${h} L0,${h} Z`;
+        const curPt = coords[Math.min(state.currentPly, coords.length - 1)];
+
+        const dots = coords.filter(pt => pt.cat === "blunder" || pt.cat === "miss" || pt.cat === "mistake" || pt.cat === "brilliant").map(pt => {
+          const col = CATEGORIES[pt.cat].color;
+          return `<circle cx="${pt.x.toFixed(1)}" cy="${pt.y.toFixed(1)}" r="3.2" fill="${col}" stroke="#161512" stroke-width="1"/>`;
+        }).join("");
+
+        svg.innerHTML = `
+          <rect x="0" y="0" width="${w}" height="${h}" fill="#1b1a17"/>
+          <path d="${areaWhite}" fill="rgba(235, 236, 208, 0.22)"/>
+          <line x1="0" y1="${mid}" x2="${w}" y2="${mid}" stroke="#4a4640" stroke-width="1" stroke-dasharray="3 3"/>
+          <path d="${linePath}" fill="none" stroke="#ebecd0" stroke-width="1.6"/>
+          ${dots}
+          <line x1="${curPt.x.toFixed(1)}" y1="0" x2="${curPt.x.toFixed(1)}" y2="${h}" stroke="#96bc4b" stroke-width="1.6"/>
+          <circle cx="${curPt.x.toFixed(1)}" cy="${curPt.y.toFixed(1)}" r="4" fill="#96bc4b" stroke="#161512" stroke-width="1.4"/>
+        `;
+
+        // Punkty zwrotne (najważniejsze błędy lub genialne zagrania)
+        const keyMoves = state.moves
+          .filter(m => m.category === "blunder" || m.category === "miss" || m.category === "mistake" || m.category === "brilliant")
+          .sort((a, b) => (b.wpLoss || 0) - (a.wpLoss || 0))
+          .slice(0, 6)
+          .sort((a, b) => a.ply - b.ply);
+
+        if (keyMoves.length === 0) {
+          tpBox.innerHTML = `<span style="font-size:11px; color:#96bc4b; font-weight:700;">✓ Bardzo czysta partia — brak grubych błędów!</span>`;
+        } else {
+          tpBox.innerHTML = keyMoves.map(m => {
+            const num = Math.floor((m.ply - 1) / 2) + 1;
+            const pref = m.side === WHITE ? `${num}.` : `${num}…`;
+            const c = CATEGORIES[m.category];
+            const active = !state.variant && state.currentPly === m.ply ? "active" : "";
+            const symTxt = c.sym === "wrong" ? "✕" : c.sym;
+            return `<button type="button" class="tp-chip ${active}" data-jump-ply="${m.ply}" style="border-left:3px solid ${c.color};">${pref}${SharedUtils.escapeHtml(m.san)} ${symTxt}</button>`;
+          }).join("");
+        }
+      }
+
+      function renderMoveList() {
+        const listEl = el("an-moveList");
+        const banner = el("an-variantBanner");
+
+        if (state.variant) {
+          banner.classList.add("active");
+          el("an-variantBannerTitle").textContent = state.variant.title;
+          el("an-variantBannerNote").textContent = state.variant.note;
+          el("an-movesPanelTitle").textContent = "Zapis wariantu (Silnik)";
+          el("an-movesCountInfo").textContent = `${state.variant.moves.length} półruchów`;
+
+          const html = state.variant.moves.map((m, idx) => {
+            const active = state.variant.step === idx + 1 ? "variant-step-active" : "";
+            return `<button type="button" class="move-btn ${active}" data-var-step="${idx + 1}" style="margin-bottom:3px;">
+              <span>${SharedUtils.escapeHtml(m.label)}</span>
+              <span style="font-size:10.5px; color:#8bf2ec;">${formatEval(state.variant.evals[idx + 1], state.variant.mates[idx + 1])}</span>
+            </button>`;
+          }).join("");
+          listEl.innerHTML = html || `<div class="empty-moves-state">Brak dalszych ruchów w wariancie.</div>`;
+          return;
+        }
+
+        banner.classList.remove("active");
+        el("an-movesPanelTitle").textContent = "Zapis ruchów (Partia główna)";
+        el("an-movesCountInfo").textContent = `${state.moves.length} półruchów`;
+
+        if (state.moves.length === 0) {
+          listEl.innerHTML = `
+            <div class="empty-moves-state">
+              <div style="font-size:28px;">♟️</div>
+              <div><strong>Brak wczytanych ruchów</strong><br/>Wklej PGN z Chess.com/Lichess albo przetestuj przykładową Partię Operową.</div>
+              <div style="display:flex; gap:6px; flex-wrap:wrap; justify-content:center;">
+                <button type="button" class="btn btn-primary" id="an-emptyImportBtn">📥 Wklej PGN</button>
+                <button type="button" class="btn" id="an-emptySampleBtn">⚡ Analizuj przykład</button>
+              </div>
+            </div>
+          `;
+          el("an-emptyImportBtn")?.addEventListener("click", openImportModal);
+          el("an-emptySampleBtn")?.addEventListener("click", () => {
+            openImportModal();
+            el("an-pgnInput").value = SAMPLE_PGN;
+            syncPickerLabelsFromPgn();
+            startImportAndAnalyze();
+          });
+          return;
+        }
+
+        const rows = [];
+        for (let i = 0; i < state.moves.length; i += 2) {
+          const moveNum = (i >> 1) + 1;
+          const wMove = state.moves[i];
+          const bMove = state.moves[i + 1];
+
+          const renderCell = (m) => {
+            if (!m) return `<div></div>`;
+            const isActive = state.currentPly === m.ply ? "active" : "";
+            const hasAlt = (m.category === "blunder" || m.category === "miss" || m.category === "mistake" || m.category === "inaccuracy") && m.bestSan && m.bestSan !== m.san ? "has-alt" : "";
+            return `
+              <button type="button" class="move-btn ${isActive} ${hasAlt}" data-ply="${m.ply}">
+                <span>${SharedUtils.escapeHtml(m.san)}</span>
+                ${getBadgeHtml(m.category, false)}
+              </button>
+            `;
+          };
+
+          rows.push(`
+            <div class="move-row">
+              <div class="move-num">${moveNum}.</div>
+              ${renderCell(wMove)}
+              ${renderCell(bMove)}
+            </div>
+          `);
+        }
+        listEl.innerHTML = rows.join("");
+
+        const activeBtn = listEl.querySelector(".move-btn.active");
+        if (activeBtn) activeBtn.scrollIntoView({ block: "nearest" });
+      }
+
+      function renderNavButtons() {
+        if (state.drill.active) {
+          const total = state.drill.items.length;
+          el("an-btnStart").disabled = total === 0 || state.drill.index <= 0;
+          el("an-btnPrev").disabled = total === 0 || state.drill.index <= 0;
+          el("an-btnNext").disabled = total === 0 || state.drill.index >= total - 1;
+          el("an-btnEnd").disabled = total === 0 || state.drill.index >= total - 1;
+          el("an-btnPlay").disabled = true;
+          el("an-btnPlay").textContent = "▶";
+          return;
+        }
+        if (state.variant) {
+          el("an-btnStart").disabled = state.variant.step === 0;
+          el("an-btnPrev").disabled = state.variant.step === 0;
+          el("an-btnNext").disabled = state.variant.step >= state.variant.moves.length;
+          el("an-btnEnd").disabled = state.variant.step >= state.variant.moves.length;
+          el("an-btnPlay").disabled = true;
+          return;
+        }
+        const total = state.moves.length;
+        el("an-btnStart").disabled = state.currentPly === 0;
+        el("an-btnPrev").disabled = state.currentPly === 0;
+        el("an-btnNext").disabled = state.currentPly >= total;
+        el("an-btnEnd").disabled = state.currentPly >= total;
+        el("an-btnPlay").disabled = total === 0;
+        el("an-btnPlay").textContent = state.playTimer ? "⏸" : "▶";
+      }
+
+      function clearLiveEngineDisplay() {
+        engineReqToken++;
+        state.engineResult = null;
+        state.showEngineArrow = false;
+        el("an-engineOutput").style.display = "none";
+        el("an-btnEngineArrow").style.display = "none";
+        el("an-btnEngineArrow").classList.remove("active");
+        el("an-engineStatus").textContent = "Gotowy";
+        const runEngBtn = el("an-btnRunEngine");
+        if (runEngBtn) runEngBtn.disabled = false;
+      }
+
+      function renderAll() {
+        const inDrill = state.drill.active;
+        el("an-drillPanel").classList.toggle("active", inDrill);
+        document.querySelectorAll("#analysisView .js-an-review-panel").forEach(p => {
+          p.style.display = inDrill ? "none" : "";
+        });
+
+        renderPlayerBars();
+        renderEvalBar();
+        renderBoard();
+        renderHeaderAndSummary();
+        if (inDrill) {
+          renderDrillPanel();
+        } else {
+          renderCommentCard();
+          renderEvalGraph();
+          renderMoveList();
+        }
+        renderNavButtons();
+      }
+
+      function goToPly(ply, playMoveSound = false) {
+        if (state.variant) {
+          const clamped = Math.max(0, Math.min(state.variant.moves.length, ply));
+          if (clamped !== state.variant.step) {
+            state.variant.step = clamped;
+            clearLiveEngineDisplay();
+            if (playMoveSound && clamped > 0) {
+              const mv = state.variant.moves[clamped - 1].move;
+              SharedUtils.playSound(mv.cap ? "capture" : "move", state.soundEnabled);
+            }
+            renderAll();
+          }
+          return;
+        }
+        variantReqToken++;
+        const clamped = Math.max(0, Math.min(state.moves.length, ply));
+        const changed = clamped !== state.currentPly;
+        state.currentPly = clamped;
+        clearLiveEngineDisplay();
+        if (changed && playMoveSound && clamped > 0) {
+          const rec = state.moves[clamped - 1];
+          const pos = state.positions[clamped];
+          const snd = pos.inCheck(pos.turn) ? "check" : (rec.move.cap ? "capture" : "move");
+          SharedUtils.playSound(snd, state.soundEnabled);
+        }
+        renderAll();
+      }
+
+      function stopAutoplay() {
+        cancelDrillDrag();
+        if (state.playTimer) {
+          clearInterval(state.playTimer);
+          state.playTimer = null;
+          renderNavButtons();
+        }
+      }
+
+      function toggleAutoplay() {
+        if (state.variant || state.moves.length === 0) return;
+        if (state.playTimer) {
+          stopAutoplay();
+          return;
+        }
+        if (state.currentPly >= state.moves.length) goToPly(0, false);
+        state.playTimer = setInterval(() => {
+          if (state.currentPly >= state.moves.length) {
+            stopAutoplay();
+          } else {
+            goToPly(state.currentPly + 1, true);
+          }
+        }, 780);
+        renderNavButtons();
+      }
+
+      async function enterVariantFromMove(rec) {
+        stopAutoplay();
+        const myReq = ++variantReqToken;
+        const basePos = state.positions[rec.ply - 1].clone();
+        const positions = [basePos.clone()];
+        const moves = [];
+        const evals = [rec.evalBefore];
+        const mates = [rec.mateBefore ?? null];
+        const sim = basePos.clone();
+
+        const pvList = (rec.pvMoves && rec.pvMoves.length > 0)
+          ? rec.pvMoves
+          : (rec.bestMove ? [rec.bestMove] : []);
+
+        try {
+          for (let i = 0; i < pvList.length; i++) {
+            const cand = pvList[i];
+            const legal = sim.generateLegalMoves(false);
+            const m = legal.find(x => x.from === cand.from && x.to === cand.to && x.promo === cand.promo);
+            if (!m) break;
+            const san = sim.moveToSan(m, legal);
+            const plyIdx = rec.ply + i;
+            const num = Math.floor((plyIdx - 1) / 2) + 1;
+            const label = (sim.turn === WHITE ? `${num}. ` : `${num}... `) + san;
+            sim.makeMove(m);
+            positions.push(sim.clone());
+            moves.push({ move: m, san, label });
+
+            if (i === 0) {
+              evals.push(rec.evalBefore);
+              mates.push(rec.mateBefore ?? null);
+            } else {
+              const qRes = await searchPositionAsync(sim, 6, 400, { useRawDepth: true });
+              if (myReq !== variantReqToken) return;
+              evals.push(qRes.scoreWhite);
+              mates.push(qRes.mateIn ?? null);
+            }
+          }
+        } catch (err) {
+          if (myReq !== variantReqToken) return;
+          SharedUtils.showToast(`Błąd silnika przy budowie wariantu: ${err.message}`);
+          return;
+        }
+
+        if (myReq !== variantReqToken) return;
+        const num = Math.floor((rec.ply - 1) / 2) + 1;
+        const pref = rec.side === WHITE ? `${num}.` : `${num}...`;
+        state.variant = {
+          basePly: rec.ply,
+          title: `Zamiast ${pref}${rec.san} → lepsze ${pref}${rec.bestSan}`,
+          note: `Silnik proponował ${rec.bestSan}, co utrzymywało ocenę ok. ${formatEval(rec.evalBefore, rec.mateBefore ?? null)} zamiast ${formatEval(rec.evalAfter, rec.mateAfter)}.`,
+          positions,
+          moves,
+          evals,
+          mates,
+          step: moves.length > 0 ? 1 : 0
+        };
+        clearLiveEngineDisplay();
+        SharedUtils.playSound("move", state.soundEnabled);
+        renderAll();
+      }
+
+      function exitVariant() {
+        variantReqToken++;
+        const deepVarBtn = el("an-btnDeepenVariant");
+        if (deepVarBtn) {
+          deepVarBtn.disabled = false;
+          deepVarBtn.textContent = "⚡ Pogłęb wariant (głęb. 5)";
+        }
+        if (!state.variant) return;
+        const backPly = state.variant.basePly;
+        state.variant = null;
+        clearLiveEngineDisplay();
+        goToPly(backPly, false);
+      }
+
+      async function deepenVariant() {
+        if (!state.variant) return;
+        const btn = el("an-btnDeepenVariant");
+        const basePos = state.variant.positions[0].clone();
+        const myReq = ++variantReqToken;
+
+        btn.disabled = true;
+        btn.textContent = "⏳ Liczę głęb. 5...";
+        try {
+          const res = await searchPositionAsync(basePos, 5, 2800);
+          if (myReq !== variantReqToken || !state.variant || state.variant.positions[0].hash !== basePos.hash) {
+            return;
+          }
+          const positions = [basePos.clone()];
+          const moves = [];
+          const evals = [res.scoreWhite];
+          const mates = [res.mateIn];
+          const sim = basePos.clone();
+          for (let i = 0; i < res.pvMoves.length; i++) {
+            const m = res.pvMoves[i];
+            const plyIdx = state.variant.basePly + i;
+            const num = Math.floor((plyIdx - 1) / 2) + 1;
+            const label = (sim.turn === WHITE ? `${num}. ` : `${num}... `) + res.pvSans[i];
+            sim.makeMove(m);
+            positions.push(sim.clone());
+            moves.push({ move: m, san: res.pvSans[i], label });
+            evals.push(res.scoreWhite);
+            mates.push(res.mateIn);
+          }
+          state.variant.positions = positions;
+          state.variant.moves = moves;
+          state.variant.evals = evals;
+          state.variant.mates = mates;
+          state.variant.step = moves.length > 0 ? 1 : 0;
+          state.variant.note = `Pogłębiona linia (głęb. ${res.depth}, ${res.nodes.toLocaleString("pl-PL")} węzłów): ${res.pvSans.join(" ")} (ocena ${formatEval(res.scoreWhite, res.mateIn)}).`;
+          renderAll();
+          SharedUtils.showToast("Wariant pogłębiony!");
+        } catch (err) {
+          if (myReq === variantReqToken) {
+            SharedUtils.showToast(`Błąd silnika: ${err.message}`);
+          }
+        } finally {
+          if (myReq === variantReqToken) {
+            btn.disabled = false;
+            btn.textContent = "⚡ Pogłęb wariant (głęb. 5)";
+          }
+        }
+      }
+
+      async function runLiveEngine() {
+        const pos = getCurrentPosition();
+        const startHash = pos.hash;
+        const depth = parseInt(el("an-engineDepth").value, 10) || 4;
+        const btn = el("an-btnRunEngine");
+        const myReq = ++engineReqToken;
+
+        btn.disabled = true;
+        el("an-engineStatus").textContent = StockfishEngine.ready
+          ? `Analizuję (głęb. ${depth})...`
+          : "Ładuję Stockfisha...";
+
+        try {
+          const res = await searchPositionAsync(pos, depth, depth >= 5 ? 3400 : 1800);
+          if (myReq !== engineReqToken || getCurrentPosition().hash !== startHash) {
+            return;
+          }
+          state.engineResult = res;
+          state.showEngineArrow = true;
+          el("an-engineStatus").textContent = `Głęb. ${res.depth} • ${res.elapsedMs} ms`;
+          el("an-engineOutput").style.display = "flex";
+          el("an-btnEngineArrow").style.display = "inline-flex";
+          el("an-btnEngineArrow").classList.add("active");
+
+          el("an-engineBestMove").textContent = res.bestSan ? `Najlepszy: ${res.bestSan}` : "Brak legalnych ruchów";
+          el("an-engineEvalPill").textContent = formatEval(res.scoreWhite, res.mateIn);
+          el("an-enginePv").textContent = "PV: " + (res.pvSans.length ? res.pvSans.join(" ") : "—");
+          const nps = res.nps > 0
+            ? res.nps
+            : Math.round((res.nodes / Math.max(1, res.elapsedMs)) * 1000);
+          const hashPct = ((res.ttHits || 0) / 10).toFixed(1);
+          el("an-engineStats").innerHTML = `<span>Węzły: ${res.nodes.toLocaleString("pl-PL")}</span><span>Prędkość: ${(nps / 1000).toFixed(1)} kN/s</span><span>Hash: ${hashPct}%</span>`;
+
+          // Czy aktualna pozycja pasuje do otwarcia z bazy?
+          const matches = OpeningBook.getMatchesAtHash(pos.hash);
+          const opRow = el("an-engineOpeningRow");
+          if (matches.length > 0) {
+            const topOp = matches[0];
+            opRow.style.display = "flex";
+            opRow.innerHTML = `<button type="button" class="opening-inline-chip" data-open-trainer="${topOp.id}">📚 Teoria: ${topOp.eco} ${SharedUtils.escapeHtml(topOp.name)} — ćwicz w Trenerze →</button>`;
+          } else {
+            opRow.style.display = "none";
+            opRow.innerHTML = "";
+          }
+
+          renderEvalBar();
+          renderBoard();
+        } catch (err) {
+          if (myReq === engineReqToken) {
+            el("an-engineStatus").textContent = "Błąd silnika";
+            SharedUtils.showToast(err.message);
+          }
+        } finally {
+          if (myReq === engineReqToken) {
+            btn.disabled = false;
+            if (getCurrentPosition().hash !== startHash) {
+              el("an-engineStatus").textContent = "Gotowy";
+            }
+          }
+        }
+      }
+
+      // --- PARSER PGN I ANALIZA PARTII ---
+      function parsePgnText(raw) {
+        const headers = { White: "Białe", Black: "Czarne", Result: "*", Event: "" };
+        const headerRegex = /\[([A-Za-z0-9_]+)\s+"([^"]*)"\]/g;
+        let match;
+        while ((match = headerRegex.exec(raw)) !== null) {
+          headers[match[1]] = match[2];
+        }
+
+        // Usuń nagłówki, komentarze { ... }, warianty ( ... ), NAG ($1)
+        let body = raw
+          .replace(/\[[^\]]*\]/g, " ")
+          .replace(/\{[^}]*\}/g, " ")
+          .replace(/;[^\n]*/g, " ")
+          .replace(/\$\d+/g, " ");
+
+        // Usuwanie zagnieżdżonych nawiasów wariantów
+        let prev;
+        do {
+          prev = body;
+          body = body.replace(/\([^()]*\)/g, " ");
+        } while (body !== prev);
+
+        // Podziel na tokeny
+        const rawTokens = body
+          .replace(/\r?\n/g, " ")
+          .replace(/\d+\.(\.\.)?/g, " ")
+          .replace(/\.\.\./g, " ")
+          .trim()
+          .split(/\s+/)
+          .filter(Boolean);
+
+        const pos = new Position();
+        const positions = [pos.clone()];
+        const parsedMoves = [];
+
+        for (let i = 0; i < rawTokens.length; i++) {
+          const tok = rawTokens[i];
+          if (/^(1-0|0-1|1\/2-1\/2|\*)$/.test(tok)) {
+            if (headers.Result === "*") headers.Result = tok;
+            break;
+          }
+          const mv = parseSanFlexible(pos, tok);
+          if (!mv) {
+            throw new Error(`Nieprawidłowy lub nielegalny ruch „${tok}” w półruchu ${parsedMoves.length + 1}.`);
+          }
+          const san = pos.moveToSan(mv);
+          parsedMoves.push({ side: pos.turn, move: mv, san });
+          pos.makeMove(mv);
+          positions.push(pos.clone());
+        }
+
+        if (parsedMoves.length === 0) {
+          throw new Error("Nie znaleziono żadnych poprawnych ruchów szachowych.");
+        }
+
+        return { headers, positions, parsedMoves };
+      }
+
+      function classifyMove(rec, isBook, isSacrifice, prevMoveCategory = null) {
+        const sideSign = rec.side === WHITE ? 1 : -1;
+        const evalBeforeSide = rec.evalBefore * sideSign;
+        const evalAfterSide = rec.evalAfter * sideSign;
+
+        const wpBefore = rec.side === WHITE ? cpToWinProbWhite(rec.evalBefore) : (100 - cpToWinProbWhite(rec.evalBefore));
+        const wpAfter  = rec.side === WHITE ? cpToWinProbWhite(rec.evalAfter)  : (100 - cpToWinProbWhite(rec.evalAfter));
+        const wpLoss = Math.max(0, wpBefore - wpAfter);
+        rec.wpLoss = wpLoss;
+
+        const rawCpLoss = Math.max(0, evalBeforeSide - evalAfterSide);
+        // W pozycjach już bardzo rozstrzygniętych tłumimy czystą stratę cp,
+        // ale podstawienie figury nadal wyraźnie obniża ocenę i dokładność ruchu
+        const dampedCpLoss = Math.abs(evalBeforeSide) > 800
+          ? rawCpLoss * 0.28
+          : (Math.abs(evalBeforeSide) > 450 ? rawCpLoss * 0.55 : rawCpLoss);
+        const effLoss = Math.max(wpLoss, Math.min(45, dampedCpLoss / 18));
+
+        const mateBeforeSide = (rec.mateBefore !== null && rec.mateBefore !== undefined && rec.mateBefore !== 0)
+          ? rec.mateBefore * sideSign
+          : null;
+        const mateAfterSide = (rec.mateAfter !== null && rec.mateAfter !== undefined)
+          ? (rec.mateAfter === 0 ? (evalAfterSide >= 0 ? 1 : -1) : rec.mateAfter * sideSign)
+          : null;
+
+        const mateBeforeForMe     = evalBeforeSide > MATE_SCORE - 100 || (mateBeforeSide !== null && mateBeforeSide > 0);
+        const mateAfterForMe      = evalAfterSide  > MATE_SCORE - 100 || (mateAfterSide !== null && mateAfterSide > 0);
+        const mateBeforeAgainstMe = evalBeforeSide < -MATE_SCORE + 100 || (mateBeforeSide !== null && mateBeforeSide < 0);
+        const mateAfterAgainstMe  = evalAfterSide  < -MATE_SCORE + 100 || (mateAfterSide !== null && mateAfterSide < 0);
+
+        const playedBest = !!(rec.bestMove && moveKey(rec.bestMove) === moveKey(rec.move));
+
+        // Teoria tylko wtedy, gdy ruch nie wpada w pułapkę ani nie wypuszcza dużej przewagi
+        if (isBook && wpLoss < 5 && rawCpLoss < 95 && !mateAfterAgainstMe && !mateBeforeForMe) {
+          rec.wpLoss = 0;
+          return { category: "book", accuracy: 100, cpLoss: 0 };
+        }
+
+        // Surowsza krzywa dokładności ruchu
+        const acc = Math.max(0, Math.min(100, 102.5 * Math.exp(-0.062 * effLoss) - 2.5));
+
+        // Dostawienie lub utrzymanie własnego wymuszonego mata
+        if (mateAfterForMe) {
+          rec.wpLoss = 0;
+          return {
+            category: (playedBest && isSacrifice && rec.onlyMoveGap >= 80) ? "brilliant" : "best",
+            accuracy: 100,
+            cpLoss: 0
+          };
+        }
+
+        // Wpuszczenie wymuszonego mata przeciwnika -> Gruby błąd (chyba że gracz zagrał #1 obronę silnika)
+        if (!playedBest && mateAfterAgainstMe && !mateBeforeAgainstMe) {
+          return { category: "blunder", accuracy: Math.min(acc, 5), cpLoss: Math.max(rawCpLoss, 600) };
+        }
+
+        // Przeoczenie własnego wymuszonego mata
+        if (!playedBest && mateBeforeForMe && !mateAfterForMe) {
+          if (wpAfter >= 40) {
+            return { category: "miss", accuracy: Math.min(acc, 24), cpLoss: Math.max(rawCpLoss, 300) };
+          }
+          return { category: "blunder", accuracy: Math.min(acc, 10), cpLoss: Math.max(rawCpLoss, 500) };
+        }
+
+        if (playedBest && isSacrifice && wpAfter >= 55 && rec.onlyMoveGap >= 80 && wpLoss <= 1.2) {
+          rec.wpLoss = 0;
+          return { category: "brilliant", accuracy: 100, cpLoss: 0 };
+        }
+        if ((playedBest || wpLoss <= 0.5) && rec.onlyMoveGap >= 165 && wpBefore < 90 && wpAfter >= 42 && wpLoss <= 1.2) {
+          if (playedBest) rec.wpLoss = 0;
+          return { category: "great", accuracy: playedBest ? 100 : Math.max(97, acc), cpLoss: playedBest ? 0 : Math.min(rawCpLoss, 10) };
+        }
+        if (playedBest || (wpLoss <= 0.6 && dampedCpLoss <= 18)) {
+          if (playedBest) rec.wpLoss = 0;
+          return { category: "best", accuracy: playedBest ? 100 : Math.max(94, acc), cpLoss: playedBest ? 0 : rawCpLoss };
+        }
+        if (wpLoss <= 2.2 && dampedCpLoss <= 45) {
+          return { category: "excellent", accuracy: acc, cpLoss: rawCpLoss };
+        }
+        if (wpLoss <= 4.8 && dampedCpLoss <= 85) {
+          return { category: "good", accuracy: acc, cpLoss: rawCpLoss };
+        }
+
+        // Przeoczenie (Miss): zmarnowana wyraźna wygrana lub brak kary za błąd/blunder rywala,
+        // ale bez oddania własnej pozycji do całkowicie przegranej
+        const opponentJustErred = prevMoveCategory === "blunder" || prevMoveCategory === "mistake";
+        const hadWinningChance = wpBefore >= 68 || (opponentJustErred && wpBefore >= 60);
+        const droppedHard = wpLoss >= 10 || dampedCpLoss >= 180;
+        if (hadWinningChance && droppedHard && wpAfter >= 38) {
+          return { category: "miss", accuracy: Math.min(acc, 45), cpLoss: rawCpLoss };
+        }
+
+        if (wpLoss <= 9.5 && dampedCpLoss <= 165) {
+          return { category: "inaccuracy", accuracy: acc, cpLoss: rawCpLoss };
+        }
+        if (wpLoss <= 16.5 && dampedCpLoss <= 290) {
+          return { category: "mistake", accuracy: acc, cpLoss: rawCpLoss };
+        }
+        return { category: "blunder", accuracy: Math.min(acc, 32), cpLoss: rawCpLoss };
+      }
+
+      function buildMoveNote(rec, cat) {
+        const moveStr = rec.san;
+        const evalBeforeStr = formatEval(rec.evalBefore, rec.mateBefore);
+        const evalAfterStr = formatEval(rec.evalAfter, rec.mateAfter);
+        if (cat === "book") {
+          return rec.openingMatch
+            ? `Ruch teoretyczny z debiutu: ${rec.openingMatch.name} (${rec.openingMatch.eco}).`
+            : "Standardowy ruch książkowy z teorii debiutów.";
+        }
+        if (cat === "brilliant") return `Genialne poświęcenie ${moveStr}! Ofiarujesz materiał za decydujący atak lub przewagę.`;
+        if (cat === "great") return `Świetne znalezienie ${moveStr} — jedyny ruch utrzymujący inicjatywę w kluczowej pozycji.`;
+        if (cat === "best") return `${moveStr} to najlepszy wybór silnika w tej pozycji.`;
+        if (cat === "excellent") return `${moveStr} to bardzo silny ruch, utrzymujący ocenę pozycji.`;
+        if (cat === "good") return `${moveStr} to solidna kontynuacja.${rec.bestSan && rec.bestSan !== moveStr ? ` Silnik lekko preferował ${rec.bestSan}.` : ""}`;
+        if (cat === "inaccuracy") return `Niedokładność (${moveStr}). Bardziej precyzyjne było ${rec.bestSan || "inne zagranie"} (${evalBeforeStr} → ${evalAfterStr}).`;
+        if (cat === "mistake") return `Błąd (${moveStr}) pogarsza pozycję z ${evalBeforeStr} na ${evalAfterStr}. Lepsze było ${rec.bestSan || "inne zagranie"}.`;
+        if (cat === "miss") return `Przeoczenie (${moveStr})! Zmarnowana wyraźna szansa taktyczna lub wygrywająca (${evalBeforeStr} → ${evalAfterStr}). Decydujące było ${rec.bestSan || "inne zagranie"}.`;
+        return `Gruby błąd (${moveStr})! Ocena spada z ${evalBeforeStr} do ${evalAfterStr}. Ratowało ${rec.bestSan || "inne zagranie"}.`;
+      }
+
+      function computeSideAccuracy(ownMoves) {
+        if (!ownMoves || !ownMoves.length) return 0;
+        // Ruchy teoretyczne nie zawyżają dokładności właściwej gry
+        const scored = ownMoves.filter(m => m.category !== "book");
+        if (!scored.length) return 95;
+
+        let wSum = 0, wTotal = 0, harmDenom = 0;
+        for (const m of scored) {
+          const errWeight = (m.category === "blunder" || m.category === "miss") ? 1.45
+            : (m.category === "mistake" ? 1.25 : 1.0);
+          wSum += m.accuracy * errWeight;
+          wTotal += errWeight;
+          harmDenom += 1 / Math.max(8, m.accuracy);
+        }
+        const weightedMean = wSum / wTotal;
+        const harmonicMean = scored.length / harmDenom;
+        return Math.max(0, Math.min(100, 0.55 * weightedMean + 0.45 * harmonicMean));
+      }
+
+      function estimateElo(avgAcc, ownMoves) {
+        if (!ownMoves || !ownMoves.length) return 800;
+        const scored = ownMoves.filter(m => m.category !== "book");
+        const nonBookCount = scored.length;
+        if (!nonBookCount) return 1200;
+
+        const blunders     = scored.filter(m => m.category === "blunder").length;
+        const misses       = scored.filter(m => m.category === "miss").length;
+        const mistakes     = scored.filter(m => m.category === "mistake").length;
+        const inaccuracies = scored.filter(m => m.category === "inaccuracy").length;
+
+        const avgCpLoss = scored.reduce((s, m) => s + Math.min(600, m.cpLoss || 0), 0) / nonBookCount;
+
+        // 1. Ostra krzywa oparta o dokładność (wysokie Elo wymaga bardzo wysokiej precyzji)
+        const baseFromAcc = 200 + 2500 * Math.pow(Math.max(0, Math.min(100, avgAcc)) / 100, 2.35);
+        const lengthScale = Math.min(1.5, 22 / Math.max(12, nonBookCount));
+        const errPenalty = (blunders * 110 + misses * 70 + mistakes * 42 + inaccuracies * 14) * lengthScale;
+        const accElo = Math.max(200, baseFromAcc - errPenalty);
+
+        // 2. Krzywa kontrolna oparta o ACPL (Average Centipawn Loss)
+        const acplElo = 2700 * Math.exp(-0.0085 * avgCpLoss);
+        let est = 0.65 * accElo + 0.35 * acplElo;
+
+        // 3. Twarde sufity za grube błędy i serię przeoczeń
+        if (blunders >= 1) {
+          const cap = Math.max(950, 1850 - (blunders - 1) * 185);
+          est = Math.min(est, cap);
+        }
+        if (misses >= 2) {
+          est = Math.min(est, Math.max(1300, 1950 - (misses - 2) * 150));
+        }
+
+        // 4. Konserwatywne tłumienie dla krótkich partii (< 8 ruchów poza teorią)
+        if (nonBookCount < 8) {
+          const confidence = nonBookCount / 8;
+          est = 1150 * (1 - confidence) + est * confidence;
+        }
+
+        return Math.max(250, Math.min(2750, Math.round(est / 25) * 25));
+      }
+
+      function openImportModal() {
+        stopAutoplay();
+        el("an-importError").classList.remove("show");
+        el("an-importProgress").classList.remove("show");
+        el("an-btnStartImport").disabled = false;
+        syncPickerLabelsFromPgn();
+        el("an-pgnModal").classList.add("open");
+      }
+
+      function closeImportModal() {
+        if (state.analyzing) {
+          state.cancelToken++;
+          state.analyzing = false;
+          StockfishEngine.stop();
+          el("an-btnStartImport").disabled = false;
+          el("an-importProgress").classList.remove("show");
+        }
+        el("an-pgnModal").classList.remove("open");
+      }
+
+      function syncPickerLabelsFromPgn() {
+        const txt = el("an-pgnInput").value || "";
+        const wM = txt.match(/\[White\s+"([^"]+)"\]/);
+        const bM = txt.match(/\[Black\s+"([^"]+)"\]/);
+        el("an-pickWhiteLabel").textContent = wM ? wM[1] : "Białe";
+        el("an-pickBlackLabel").textContent = bM ? bM[1] : "Czarne";
+      }
+
+      function setPickerSide(side) {
+        state.userSide = side;
+        el("an-btnPickWhite").classList.toggle("active", side === WHITE);
+        el("an-btnPickBlack").classList.toggle("active", side === BLACK);
+        el("an-importFlipBlack").checked = side === BLACK;
+      }
+
+      async function startImportAndAnalyze(opts = {}) {
+        const existingGameId = opts && typeof opts === "object" && typeof opts.existingGameId === "string" ? opts.existingGameId : null;
+        const raw = el("an-pgnInput").value.trim();
+        const errBox = el("an-importError");
+        errBox.classList.remove("show");
+
+        let parsed;
+        try {
+          parsed = parsePgnText(raw);
+        } catch (err) {
+          errBox.textContent = err.message;
+          errBox.classList.add("show");
+          return;
+        }
+
+        if (state.analyzing) {
+          state.cancelToken++;
+          state.analyzing = false;
+          StockfishEngine.stop();
+        }
+
+        const depth = parseInt(el("an-importDepth").value, 10);
+        const flipBlack = el("an-importFlipBlack").checked;
+        const myToken = ++state.cancelToken;
+        state.analyzing = true;
+
+        const progBox = el("an-importProgress");
+        const progFill = el("an-progressFill");
+        const progPct = el("an-progressPct");
+        const progLbl = el("an-progressLabel");
+        progBox.classList.add("show");
+        el("an-btnStartImport").disabled = true;
+
+        const { headers, positions, parsedMoves } = parsed;
+        const total = parsedMoves.length;
+        const analyzedMoves = [];
+        const timePerMove = depth >= 4 ? 520 : (depth === 3 ? 260 : 120);
+
+        let prevEvalWhite = 30;
+        let prevBestRes = null;
+        let inBook = true;
+
+        try {
+          if (!StockfishEngine.ready) {
+            progLbl.textContent = "Ładuję silnik Stockfish 19...";
+            await StockfishEngine.init();
+            if (state.cancelToken !== myToken) return;
+          }
+
+          for (let i = 0; i < total; i++) {
+            if (state.cancelToken !== myToken) return;
+            const pct = Math.round(((i + 1) / total) * 100);
+            progFill.style.width = pct + "%";
+            progPct.textContent = pct + "%";
+            progLbl.textContent = depth === 0
+              ? `Wczytuję ruch ${i + 1} / ${total}...`
+              : `Analizuję ruch ${i + 1} / ${total} (${parsedMoves[i].san})...`;
+
+            await new Promise(r => setTimeout(r, 4));
+            if (state.cancelToken !== myToken) return;
+
+            const posBefore = positions[i];
+            const posAfter = positions[i + 1];
+            const pm = parsedMoves[i];
+
+            const bookMatches = OpeningBook.getMatchesAtHash(posAfter.hash);
+            const nonTrapBookMatches = bookMatches.filter(m => m.category !== "Pułapki");
+            const isBookPos = inBook && i < 16 && nonTrapBookMatches.length > 0;
+            if (!isBookPos) inBook = false;
+
+            let evalBefore = prevEvalWhite;
+            let mateBefore = prevBestRes ? prevBestRes.mateIn : null;
+            let bestMove = null, bestSan = null, pvMoves = [], pvSans = [], onlyMoveGap = 0;
+            let evalAfter = 0, mateAfter = null;
+
+            if (depth > 0) {
+              if (!prevBestRes) {
+                prevBestRes = await searchPositionAsync(posBefore, depth, timePerMove);
+                if (state.cancelToken !== myToken) return;
+                evalBefore = prevBestRes.scoreWhite;
+                mateBefore = prevBestRes.mateIn;
+              }
+              bestMove = prevBestRes.bestMove;
+              bestSan = prevBestRes.bestSan;
+              pvMoves = prevBestRes.pvMoves;
+              pvSans = prevBestRes.pvSans;
+              onlyMoveGap = prevBestRes.onlyMoveGap || 0;
+
+              const afterRes = await searchPositionAsync(posAfter, depth, timePerMove);
+              if (state.cancelToken !== myToken) return;
+              evalAfter = afterRes.scoreWhite;
+              mateAfter = afterRes.mateIn;
+
+              // Ochrona przed 1-półruchowym efektem horyzontu przy zgodności z #1 ruchem silnika
+              const playedSameAsBest = bestMove && moveKey(pm.move) === moveKey(bestMove);
+              if (playedSameAsBest && Math.abs(evalAfter - evalBefore) > 220 && depth < 5) {
+                const verifyRes = await searchPositionAsync(posBefore, depth + 1, Math.round(timePerMove * 1.4));
+                if (state.cancelToken !== myToken) return;
+                evalBefore = verifyRes.scoreWhite;
+                mateBefore = verifyRes.mateIn;
+                bestMove = verifyRes.bestMove;
+                bestSan = verifyRes.bestSan;
+                pvMoves = verifyRes.pvMoves;
+                pvSans = verifyRes.pvSans;
+                onlyMoveGap = verifyRes.onlyMoveGap || 0;
+              }
+
+              prevEvalWhite = evalAfter;
+              prevBestRes = afterRes;
+            } else {
+              const rawEvalSide = await evaluateAsync(posAfter, 1, 150);
+              if (state.cancelToken !== myToken) return;
+              evalAfter = posAfter.turn === WHITE ? rawEvalSide : -rawEvalSide;
+              prevEvalWhite = evalAfter;
+            }
+
+            // Sprawdź, czy ruch był realnym poświęceniem (figura na atakowanym, niebronionym polu lub ciężka figura pod biciem)
+            const movedPt = pieceType(posAfter.board[pm.move.to]);
+            const attackedByOpp = posAfter.isSquareAttacked(pm.move.to, pm.side ^ 1);
+            const defendedByUs = posAfter.isSquareAttacked(pm.move.to, pm.side);
+            const isSacrifice = !pm.move.cap && movedPt >= KNIGHT && movedPt <= QUEEN && attackedByOpp && (!defendedByUs || movedPt >= ROOK);
+
+            const rec = {
+              ply: i + 1,
+              side: pm.side,
+              san: pm.san,
+              move: pm.move,
+              evalBefore,
+              mateBefore,
+              evalAfter,
+              mateAfter,
+              bestMove,
+              bestSan,
+              pvMoves,
+              pvSans,
+              wpLoss: 0,
+              cpLoss: 0,
+              onlyMoveGap,
+              openingMatch: nonTrapBookMatches.length > 0 ? nonTrapBookMatches[0] : (bookMatches.length > 0 ? bookMatches[0] : null)
+            };
+
+            const prevMoveCategory = i > 0 ? analyzedMoves[i - 1].category : null;
+            const cls = depth === 0
+              ? { category: isBookPos ? "book" : "good", accuracy: 88, cpLoss: 0 }
+              : classifyMove(rec, isBookPos, isSacrifice, prevMoveCategory);
+            rec.category = cls.category;
+            rec.accuracy = cls.accuracy;
+            rec.cpLoss = cls.cpLoss || 0;
+            rec.note = buildMoveNote(rec, rec.category);
+            analyzedMoves.push(rec);
+          }
+
+          if (state.cancelToken !== myToken) return;
+
+          // Wylicz dokładności i Elo (model rygorystyczny)
+          const wMoves = analyzedMoves.filter(m => m.side === WHITE);
+          const bMoves = analyzedMoves.filter(m => m.side === BLACK);
+          const accW = depth === 0 ? null : computeSideAccuracy(wMoves);
+          const accB = depth === 0 ? null : computeSideAccuracy(bMoves);
+
+          variantReqToken++;
+          engineReqToken++;
+          drillReqToken++;
+          drillBusy = false;
+          resetAsyncUiButtons();
+
+          state.headers = headers;
+          state.rawPgn = raw;
+          state.positions = positions;
+          state.moves = analyzedMoves;
+          state.currentPly = 0;
+          state.variant = null;
+          state.drill.active = false;
+          state.drill.pendingPromo = null;
+          el("an-promoOverlay").classList.remove("open");
+          state.flipped = flipBlack;
+          state.detectedOpening = OpeningBook.detectFromPositions(positions);
+          const eloW = accW !== null ? estimateElo(accW, wMoves) : null;
+          const eloB = accB !== null ? estimateElo(accB, bMoves) : null;
+          state.accuracy = {
+            white: accW,
+            black: accB,
+            eloWhite: eloW,
+            eloBlack: eloB
+          };
+
+          // Sprawdź, czy ta partia została już wcześniej wczytana (po ID lub kanonicznej sekwencji ruchów)
+          const movesKey = getMovesSignature(parsedMoves);
+          const normPgn = normalizePgnKey(raw);
+          let existingIdx = -1;
+          if (existingGameId) {
+            existingIdx = savedGames.findIndex(g => g.id === existingGameId);
+          }
+          if (existingIdx === -1) {
+            existingIdx = savedGames.findIndex(g => {
+              const savedKey = getSavedGameKey(g);
+              return (movesKey && savedKey === movesKey) || normalizePgnKey(g.pgn) === normPgn;
+            });
+          }
+
+          const alreadySaved = existingIdx >= 0;
+          if (alreadySaved) {
+            // Partia była już wcześniej wczytana — podepnij jej ID bez ponownego dodawania ani nadpisywania statystyk
+            state.currentGameId = savedGames[existingIdx].id;
+          } else {
+            const totalErrorsUser = analyzedMoves.filter(m => m.side === state.userSide && ERROR_CATS.has(m.category)).length;
+            const totalErrorsAll = analyzedMoves.filter(m => ERROR_CATS.has(m.category)).length;
+
+            const gameRecord = {
+              id: "game_" + Date.now() + "_" + Math.random().toString(36).slice(2, 7),
+              pgn: raw,
+              movesKey,
+              savedAt: Date.now(),
+              white: headers.White || "Białe",
+              black: headers.Black || "Czarne",
+              result: headers.Result || "*",
+              event: headers.Event || "",
+              userSide: state.userSide,
+              depth,
+              movesCount: total,
+              openingId: state.detectedOpening ? state.detectedOpening.line.id : null,
+              openingEco: state.detectedOpening ? state.detectedOpening.line.eco : null,
+              openingName: state.detectedOpening ? state.detectedOpening.line.name : null,
+              accuracyWhite: accW,
+              accuracyBlack: accB,
+              eloWhite: eloW,
+              eloBlack: eloB,
+              accuracyUser: state.userSide === WHITE ? accW : accB,
+              eloUser: state.userSide === WHITE ? eloW : eloB,
+              totalErrorsUser,
+              totalErrorsAll,
+              fixedErrorMoves: []
+            };
+
+            savedGames.unshift(gameRecord);
+            if (savedGames.length > 200) savedGames = savedGames.slice(0, 200);
+            state.currentGameId = gameRecord.id;
+            persistGames();
+          }
+
+          el("an-pgnModal").classList.remove("open");
+          clearLiveEngineDisplay();
+          renderAll();
+          AppRouter.refreshDashboards();
+          SharedUtils.showToast(
+            alreadySaved
+              ? (existingGameId
+                  ? `Wczytano zapisaną partię (${total} półruchów).`
+                  : `Ta partia była już wcześniej wczytana — nie dodano jej ponownie do statystyk.`)
+              : `Przeanalizowano ${total} półruchów i zapisano w statystykach!`
+          );
+        } catch (err) {
+          if (state.cancelToken === myToken) {
+            errBox.textContent = err.message;
+            errBox.classList.add("show");
+            progBox.classList.remove("show");
+          }
+        } finally {
+          if (state.cancelToken === myToken) {
+            state.analyzing = false;
+            el("an-btnStartImport").disabled = false;
+          }
+        }
+      }
+
+      function resetGame() {
+        stopAutoplay();
+        cancelDrillDrag();
+        state.cancelToken++;
+        state.analyzing = false;
+        StockfishEngine.stop();
+        variantReqToken++;
+        engineReqToken++;
+        drillReqToken++;
+        drillBusy = false;
+        resetAsyncUiButtons();
+        el("an-btnStartImport").disabled = false;
+        el("an-importProgress").classList.remove("show");
+
+        state.positions = [new Position()];
+        state.moves = [];
+        state.headers = { White: "Białe", Black: "Czarne", Result: "*", Event: "" };
+        state.rawPgn = "";
+        state.currentGameId = null;
+        state.currentPly = 0;
+        state.variant = null;
+        state.drill.active = false;
+        state.drill.pendingPromo = null;
+        el("an-promoOverlay").classList.remove("open");
+        state.detectedOpening = null;
+        state.accuracy = { white: null, black: null, eloWhite: null, eloBlack: null };
+        clearLiveEngineDisplay();
+        renderAll();
+        AppRouter.refreshDashboards();
+        SharedUtils.showToast("Wyczyszczono partię.");
+      }
+
+      // --- TRYB TRENINGU PARTII (WSZYSTKIE RUCHY: DOBRE I GORSZE) ---
+      const GOOD_CATS = new Set(["book", "brilliant", "great", "best", "excellent", "good"]);
+      const ERROR_CATS = new Set(["inaccuracy", "mistake", "miss", "blunder"]);
+
+      async function ensureBestMoveForRec(rec) {
+        if (rec.bestMove) return;
+        const posBefore = state.positions[rec.ply - 1];
+        const res = await searchPositionAsync(posBefore, 3, 450);
+        rec.bestMove = res.bestMove;
+        rec.bestSan = res.bestSan;
+        rec.pvMoves = res.pvMoves;
+        rec.pvSans = res.pvSans;
+        rec.evalBefore = res.scoreWhite;
+        rec.mateBefore = res.mateIn;
+      }
+
+      async function buildDrillVariant(item, firstMove, preferredPvMoves = null, initialEval = null, initialMate = null) {
+        const rec = state.moves[item.moveIndex];
+        const basePos = state.positions[item.moveIndex].clone();
+        const sim = basePos.clone();
+
+        let rawMoves = [];
+        if (preferredPvMoves && preferredPvMoves.length > 0 && moveKey(preferredPvMoves[0]) === moveKey(firstMove)) {
+          rawMoves = preferredPvMoves.slice(0, 8);
+        } else {
+          rawMoves = [firstMove];
+        }
+
+        // Dolicz kontynuację, jeśli wariant ma mniej niż 2 półruchy
+        if (rawMoves.length < 2) {
+          const afterFirst = basePos.clone();
+          afterFirst.makeMove(firstMove);
+          const contRes = await searchPositionAsync(afterFirst, 3, 280);
+          if (contRes.pvMoves && contRes.pvMoves.length > 0) {
+            rawMoves = [firstMove, ...contRes.pvMoves.slice(0, 7)];
+            if (initialEval === null) initialEval = contRes.scoreWhite;
+            if (initialMate === null) initialMate = contRes.mateIn ?? null;
+          }
+        }
+
+        const positions = [basePos.clone()];
+        const moves = [];
+        const evals = [rec.evalBefore ?? 0];
+        const mates = [rec.mateBefore ?? null];
+
+        for (let i = 0; i < rawMoves.length; i++) {
+          const cand = rawMoves[i];
+          const legal = sim.generateLegalMoves(false);
+          const m = legal.find(x => x.from === cand.from && x.to === cand.to && x.promo === cand.promo);
+          if (!m) break;
+          const san = sim.moveToSan(m, legal);
+          const plyIdx = rec.ply + i;
+          const num = Math.floor((plyIdx - 1) / 2) + 1;
+          const label = (sim.turn === WHITE ? `${num}. ` : `${num}... `) + san;
+          sim.makeMove(m);
+          positions.push(sim.clone());
+          moves.push({ move: m, san, label });
+
+          if (i === 0 && initialEval !== null) {
+            evals.push(initialEval);
+            mates.push(initialMate);
+          } else {
+            const nextLegal = sim.generateLegalMoves(false);
+            if (nextLegal.length === 0) {
+              if (sim.inCheck(sim.turn)) {
+                evals.push(sim.turn === WHITE ? -MATE_SCORE : MATE_SCORE);
+                mates.push(0);
+              } else {
+                evals.push(0);
+                mates.push(null);
+              }
+            } else {
+              const qRes = await searchPositionAsync(sim, 6, 250, { useRawDepth: true });
+              evals.push(qRes.scoreWhite);
+              mates.push(qRes.mateIn ?? null);
+            }
+          }
+        }
+
+        const num = Math.floor((rec.ply - 1) / 2) + 1;
+        const pref = rec.side === WHITE ? `${num}.` : `${num}...`;
+        const firstSan = moves[0] ? moves[0].san : "";
+        const isEngineBest = !!(rec.bestMove && moveKey(firstMove) === moveKey(rec.bestMove));
+
+        return {
+          title: isEngineBest
+            ? `Wariant główny silnika: ${pref}${firstSan}`
+            : `Wariant po Twoim ruchu: ${pref}${firstSan}`,
+          isEngineBest,
+          positions,
+          moves,
+          evals,
+          mates,
+          step: moves.length > 0 ? 1 : 0
+        };
+      }
+
+      function stepDrillVariant(targetStep, playMoveSound = true) {
+        const item = state.drill.items[state.drill.index];
+        if (!item || !item.variant) return;
+        const clamped = Math.max(0, Math.min(item.variant.moves.length, targetStep));
+        const wasViewingGame = state.drill.viewingGameMove;
+        state.drill.viewingGameMove = false;
+        if (clamped !== item.variant.step || wasViewingGame) {
+          item.variant.step = clamped;
+          if (playMoveSound && clamped > 0) {
+            const mv = item.variant.moves[clamped - 1].move;
+            const pos = item.variant.positions[clamped];
+            const snd = pos.inCheck(pos.turn) ? "check" : (mv.cap ? "capture" : "move");
+            SharedUtils.playSound(snd, state.soundEnabled);
+          }
+          renderAll();
+        }
+      }
+
+      async function deepenDrillVariant() {
+        const item = state.drill.items[state.drill.index];
+        if (!item || !item.variant || !item.variant.moves.length || !item.variant.positions[1] || drillBusy) return;
+        const btn = el("an-drillVarDeepen");
+        const startIdx = state.drill.index;
+        const firstMove = item.variant.moves[0].move;
+        const afterFirst = item.variant.positions[1].clone();
+        const myReq = ++drillReqToken;
+
+        drillBusy = true;
+        btn.disabled = true;
+        btn.textContent = "⏳ Liczę...";
+        try {
+          const res = await searchPositionAsync(afterFirst, 4, 1800);
+          let curItem = state.drill.items[state.drill.index];
+          if (myReq !== drillReqToken || !state.drill.active || state.drill.index !== startIdx || curItem !== item || !curItem.variant) {
+            return;
+          }
+          const fullPv = [firstMove, ...(res.pvMoves || [])];
+          const nextVariant = await buildDrillVariant(curItem, firstMove, fullPv, res.scoreWhite, res.mateIn ?? null);
+          curItem = state.drill.items[state.drill.index];
+          if (myReq !== drillReqToken || !state.drill.active || state.drill.index !== startIdx || curItem !== item) {
+            return;
+          }
+          nextVariant.title += ` (głęb. ${res.depth})`;
+          curItem.variant = nextVariant;
+          state.drill.viewingGameMove = false;
+          renderAll();
+          SharedUtils.showToast("Wariant pogłębiony!");
+        } catch (err) {
+          if (myReq === drillReqToken) SharedUtils.showToast(`Błąd silnika: ${err.message}`);
+        } finally {
+          if (myReq === drillReqToken) {
+            drillBusy = false;
+            btn.disabled = false;
+            btn.textContent = "⚡ Pogłęb";
+          }
+        }
+      }
+
+      async function switchDrillVariantSource() {
+        const item = state.drill.items[state.drill.index];
+        if (!item || !item.variant || !item.solvedMove || drillBusy) return;
+        const rec = state.moves[item.moveIndex];
+        const myReq = ++drillReqToken;
+        drillBusy = true;
+        try {
+          await ensureBestMoveForRec(rec);
+          if (myReq !== drillReqToken || !state.drill.active || state.drill.items[state.drill.index] !== item || !rec.bestMove) return;
+          const nextVariant = item.variant.isEngineBest
+            ? await buildDrillVariant(item, item.solvedMove, null, item.solvedEval ?? null, item.solvedMate ?? null)
+            : await buildDrillVariant(item, rec.bestMove, rec.pvMoves, rec.evalBefore ?? null, rec.mateBefore ?? null);
+          if (myReq !== drillReqToken || !state.drill.active || state.drill.items[state.drill.index] !== item) return;
+          item.variant = nextVariant;
+          state.drill.viewingGameMove = false;
+          SharedUtils.playSound("move", state.soundEnabled);
+          renderAll();
+        } catch (err) {
+          if (myReq === drillReqToken) SharedUtils.showToast(`Błąd silnika: ${err.message}`);
+        } finally {
+          if (myReq === drillReqToken) drillBusy = false;
+        }
+      }
+
+      function buildDrillItems(sideFilter, scopeFilter) {
+        const list = [];
+        for (let i = 0; i < state.moves.length; i++) {
+          const rec = state.moves[i];
+          if (sideFilter !== "both" && rec.side !== sideFilter) continue;
+          if (scopeFilter === "errors" && !ERROR_CATS.has(rec.category)) continue;
+          list.push({
+            moveIndex: i,
+            status: "pending", // "pending" | "clean" | "retry" | "skipped"
+            attempts: 0,
+            solvedPos: null,
+            solvedMove: null,
+            solvedSan: null,
+            solvedEval: undefined,
+            solvedMate: null,
+            variant: null
+          });
+        }
+        return list;
+      }
+
+      function startDrill(sideFilter = state.userSide, scopeFilter = "errors") {
+        if (state.moves.length === 0) return;
+        stopAutoplay();
+        cancelDrillDrag();
+        variantReqToken++;
+        cancelDrillPending();
+        state.variant = null;
+        clearLiveEngineDisplay();
+
+        state.drill.active = true;
+        state.drill.sideFilter = sideFilter;
+        state.drill.scopeFilter = scopeFilter;
+        state.drill.items = buildDrillItems(sideFilter, scopeFilter);
+        state.drill.index = 0;
+        state.drill.pendingPromo = null;
+        el("an-promoOverlay").classList.remove("open");
+
+        if (sideFilter === WHITE) state.flipped = false;
+        else if (sideFilter === BLACK) state.flipped = true;
+
+        loadDrillItem(0);
+      }
+
+      function exitDrill() {
+        cancelDrillDrag();
+        cancelDrillPending();
+        if (!state.drill.active) return;
+        const item = state.drill.items[state.drill.index];
+        const targetPly = item ? item.moveIndex + 1 : state.currentPly;
+        state.drill.active = false;
+        state.drill.viewingGameMove = false;
+        state.drill.pendingPromo = null;
+        el("an-promoOverlay").classList.remove("open");
+        goToPly(targetPly, false);
+      }
+
+      function toggleDrillGameMove(forceVal = null) {
+        const item = state.drill.items[state.drill.index];
+        if (!item || !item.solvedMove) return;
+        const rec = state.moves[item.moveIndex];
+        if (!rec || !rec.move) return;
+        const nextVal = forceVal === null ? !state.drill.viewingGameMove : !!forceVal;
+        if (nextVal === state.drill.viewingGameMove) return;
+        state.drill.viewingGameMove = nextVal;
+        const mv = nextVal
+          ? rec.move
+          : (item.variant && item.variant.step > 0 ? item.variant.moves[item.variant.step - 1].move : item.solvedMove);
+        SharedUtils.playSound(mv.cap ? "capture" : "move", state.soundEnabled);
+        renderAll();
+      }
+
+      function loadDrillItem(idx) {
+        cancelDrillDrag();
+        cancelDrillPending();
+        const items = state.drill.items;
+        state.drill.selectedSq = -1;
+        state.drill.correctSq = -1;
+        state.drill.wrongSq = -1;
+        state.drill.hintLevel = 0;
+        state.drill.viewingGameMove = false;
+        state.drill.pendingPromo = null;
+        el("an-promoOverlay").classList.remove("open");
+
+        if (items.length === 0) {
+          state.drill.index = 0;
+          state.drill.feedback = {
+            type: "success",
+            text: "Brak ruchów w tym filtrze (np. brak błędów!). Przełącz u góry na „Wszystkie ruchy”, aby trenować całą partię.",
+            actions: []
+          };
+          renderAll();
+          return;
+        }
+
+        state.drill.index = Math.max(0, Math.min(items.length - 1, idx));
+        const item = items[state.drill.index];
+        const rec = state.moves[item.moveIndex];
+        const num = Math.floor((rec.ply - 1) / 2) + 1;
+        const sideLabel = rec.side === WHITE ? "Białe" : "Czarne";
+
+        if (item.status === "pending") {
+          state.drill.feedback = {
+            type: "normal",
+            text: `Ruch ${num} (${sideLabel}): znajdź silne zagranie w tej pozycji (dobre z partii albo lepsze!).`,
+            actions: []
+          };
+        } else {
+          const origCat = CATEGORIES[rec.category] || CATEGORIES.good;
+          state.drill.feedback = {
+            type: item.status === "skipped" ? "hint" : "success",
+            text: `Ukończono: zagrano ${item.solvedSan}. W partii było ${rec.san} (${origCat.label}), silnik: ${rec.bestSan || rec.san}.`,
+            actions: []
+          };
+        }
+        renderAll();
+      }
+
+      async function commitDrillMove(move) {
+        const item = state.drill.items[state.drill.index];
+        if (!item || item.status !== "pending" || drillBusy) return;
+
+        const rec = state.moves[item.moveIndex];
+        const myReq = ++drillReqToken;
+        drillBusy = true;
+        try {
+          await ensureBestMoveForRec(rec);
+          if (myReq !== drillReqToken || !state.drill.active || state.drill.items[state.drill.index] !== item || item.status !== "pending") return;
+
+          const posBefore = state.positions[item.moveIndex].clone();
+          const playedSan = posBefore.moveToSan(move);
+          const playedKey = moveKey(move);
+          const gameKey = moveKey(rec.move);
+          const bestKey = rec.bestMove ? moveKey(rec.bestMove) : -1;
+          const wasBadInGame = ERROR_CATS.has(rec.category);
+
+          const posAfter = posBefore.clone();
+          posAfter.makeMove(move);
+
+          let accepted = false;
+          let msg = "";
+          let solvedEval = rec.evalBefore ?? 0;
+          let solvedMate = rec.mateBefore ?? null;
+          let altPvMoves = null;
+
+          if (playedKey === bestKey) {
+            accepted = true;
+            solvedEval = rec.evalBefore ?? 0;
+            solvedMate = rec.mateBefore ?? null;
+            msg = wasBadInGame
+              ? `★ Brawo! Poprawiłeś ${rec.san} (${CATEGORIES[rec.category].label}) na najlepszy ruch silnika: ${playedSan}!`
+              : `★ Znakomicie! ${playedSan} to najlepszy ruch silnika${playedKey === gameKey ? " (tak samo jak w partii)" : ""}.`;
+          } else if (playedKey === gameKey && GOOD_CATS.has(rec.category)) {
+            accepted = true;
+            solvedEval = rec.evalAfter ?? 0;
+            solvedMate = rec.mateAfter ?? null;
+            msg = `✓ Dobrze! Potwierdziłeś solidny ruch z partii: ${playedSan} (${CATEGORIES[rec.category].label}).${rec.bestSan && rec.bestSan !== playedSan ? ` Najlepszy wg silnika: ${rec.bestSan}.` : ""}`;
+          } else if (playedKey === gameKey && wasBadInGame) {
+            accepted = false;
+            msg = `✗ To ten sam słabszy ruch co w partii (${rec.san} – ${CATEGORIES[rec.category].label}, ${formatEval(rec.evalBefore, rec.mateBefore ?? null)} → ${formatEval(rec.evalAfter, rec.mateAfter ?? null)}). Spróbuj znaleźć lepsze zagranie!`;
+          } else {
+            // Ocena alternatywnego ruchu w locie
+            const altRes = await searchPositionAsync(posAfter, 2, 240);
+            if (myReq !== drillReqToken || !state.drill.active || state.drill.items[state.drill.index] !== item || item.status !== "pending") return;
+
+            solvedEval = altRes.scoreWhite;
+            solvedMate = altRes.mateIn ?? null;
+            altPvMoves = [move, ...(altRes.pvMoves || [])];
+            const wpBefore = rec.side === WHITE ? cpToWinProbWhite(rec.evalBefore) : (100 - cpToWinProbWhite(rec.evalBefore));
+            const wpAfter = rec.side === WHITE ? cpToWinProbWhite(altRes.scoreWhite) : (100 - cpToWinProbWhite(altRes.scoreWhite));
+            const wpLoss = Math.max(0, wpBefore - wpAfter);
+            const sideSign = rec.side === WHITE ? 1 : -1;
+            const altEvalSide = altRes.scoreWhite * sideSign;
+            const altMateSide = (altRes.mateIn !== null && altRes.mateIn !== undefined)
+              ? (altRes.mateIn === 0 ? (altEvalSide >= 0 ? 1 : -1) : altRes.mateIn * sideSign)
+              : null;
+            const keepsMate = altEvalSide > MATE_SCORE - 100 || (altMateSide !== null && altMateSide > 0);
+
+            if (keepsMate || wpLoss <= 4.5) {
+              accepted = true;
+              msg = wasBadInGame
+                ? `✓ Dobra poprawa! ${playedSan} (${formatEval(altRes.scoreWhite, altRes.mateIn)}) jest wyraźnie lepsze niż ${rec.san}. Top silnika: ${rec.bestSan}.`
+                : `✓ Silna alternatywa: ${playedSan} (${formatEval(altRes.scoreWhite, altRes.mateIn)}). W partii było ${rec.san}, silnik polecał ${rec.bestSan}.`;
+            } else {
+              accepted = false;
+              msg = `✗ Ruch ${playedSan} pogarsza ocenę (${formatEval(rec.evalBefore, rec.mateBefore ?? null)} → ${formatEval(altRes.scoreWhite, altRes.mateIn)}). Spróbuj jeszcze raz lub użyj podpowiedzi.`;
+            }
+          }
+
+          if (accepted) {
+            const preferredPv = (playedKey === bestKey) ? rec.pvMoves : altPvMoves;
+            const builtVariant = await buildDrillVariant(item, move, preferredPv, solvedEval, solvedMate);
+            if (myReq !== drillReqToken || !state.drill.active || state.drill.items[state.drill.index] !== item) return;
+
+            item.status = item.attempts === 0 && state.drill.hintLevel === 0 ? "clean" : "retry";
+            if (wasBadInGame && state.currentGameId) {
+              const g = savedGames.find(x => x.id === state.currentGameId);
+              if (g) {
+                if (!Array.isArray(g.fixedErrorMoves)) g.fixedErrorMoves = [];
+                if (!g.fixedErrorMoves.includes(item.moveIndex)) {
+                  g.fixedErrorMoves.push(item.moveIndex);
+                  persistGames();
+                }
+              }
+            }
+            item.solvedPos = posAfter;
+            item.solvedMove = move;
+            item.solvedSan = playedSan;
+            item.solvedEval = solvedEval;
+            item.solvedMate = solvedMate;
+            item.variant = builtVariant;
+            state.drill.selectedSq = -1;
+            state.drill.wrongSq = -1;
+            state.drill.correctSq = move.to;
+            state.drill.hintLevel = 0;
+            state.drill.viewingGameMove = false;
+            SharedUtils.playSound(move.cap ? "capture" : "success", state.soundEnabled);
+            state.drill.feedback = {
+              type: "success",
+              text: msg,
+              actions: []
+            };
+          } else {
+            item.attempts++;
+            state.drill.selectedSq = -1;
+            state.drill.wrongSq = move.to;
+            SharedUtils.playSound("wrong", state.soundEnabled);
+            state.drill.feedback = {
+              type: "error",
+              text: msg,
+              actions: []
+            };
+          }
+          renderAll();
+        } catch (err) {
+          if (myReq === drillReqToken) SharedUtils.showToast(`Błąd silnika: ${err.message}`);
+        } finally {
+          if (myReq === drillReqToken) drillBusy = false;
+        }
+      }
+
+      async function giveDrillHint() {
+        const item = state.drill.items[state.drill.index];
+        if (!item || item.status !== "pending" || drillBusy) return;
+        const rec = state.moves[item.moveIndex];
+        const myReq = ++drillReqToken;
+        drillBusy = true;
+        try {
+          await ensureBestMoveForRec(rec);
+          if (myReq !== drillReqToken || !state.drill.active || state.drill.items[state.drill.index] !== item || item.status !== "pending") return;
+          const targetMove = rec.bestMove || rec.move;
+          const targetSan = rec.bestSan || rec.san;
+
+          state.drill.hintLevel = Math.min(2, state.drill.hintLevel + 1);
+          state.drill.feedback = {
+            type: "hint",
+            text: state.drill.hintLevel === 1
+              ? `💡 Podpowiedź 1/2: wykonaj ruch bierką z pola ${sqName(targetMove.from)}.`
+              : `💡 Podpowiedź 2/2: zagraj ${targetSan} (${sqName(targetMove.from)} → ${sqName(targetMove.to)}).`,
+            actions: []
+          };
+          renderAll();
+        } catch (err) {
+          if (myReq === drillReqToken) SharedUtils.showToast(`Błąd silnika: ${err.message}`);
+        } finally {
+          if (myReq === drillReqToken) drillBusy = false;
+        }
+      }
+
+      async function revealDrillMove() {
+        const item = state.drill.items[state.drill.index];
+        if (!item || item.status !== "pending" || drillBusy) return;
+        const rec = state.moves[item.moveIndex];
+        const myReq = ++drillReqToken;
+        drillBusy = true;
+        try {
+          await ensureBestMoveForRec(rec);
+          if (myReq !== drillReqToken || !state.drill.active || state.drill.items[state.drill.index] !== item || item.status !== "pending") return;
+          const bestMove = rec.bestMove || rec.move;
+          const bestSan = rec.bestSan || rec.san;
+
+          const posAfter = state.positions[item.moveIndex].clone();
+          posAfter.makeMove(bestMove);
+
+          const builtVariant = await buildDrillVariant(item, bestMove, rec.pvMoves, rec.evalBefore ?? null, rec.mateBefore ?? null);
+          if (myReq !== drillReqToken || !state.drill.active || state.drill.items[state.drill.index] !== item) return;
+
+          item.status = "skipped";
+          item.solvedPos = posAfter;
+          item.solvedMove = bestMove;
+          item.solvedSan = bestSan;
+          item.solvedEval = rec.evalBefore ?? 0;
+          item.solvedMate = rec.mateBefore ?? null;
+          item.variant = builtVariant;
+          state.drill.selectedSq = -1;
+          state.drill.wrongSq = -1;
+          state.drill.hintLevel = 0;
+          state.drill.viewingGameMove = false;
+
+          SharedUtils.playSound("move", state.soundEnabled);
+          state.drill.feedback = {
+            type: "hint",
+            text: `👁️ Rozwiązanie: ${bestSan}. W partii zagrano ${rec.san} (${(CATEGORIES[rec.category] || CATEGORIES.good).label}).`,
+            actions: []
+          };
+          renderAll();
+        } catch (err) {
+          if (myReq === drillReqToken) SharedUtils.showToast(`Błąd silnika: ${err.message}`);
+        } finally {
+          if (myReq === drillReqToken) drillBusy = false;
+        }
+      }
+
+      function cancelDrillDrag() {
+        if (state.drill.drag) {
+          state.drill.drag = null;
+          el("tr-dragGhost").style.display = "none";
+        }
+      }
+
+      function getDrillSquareFromPoint(clientX, clientY) {
+        const rect = el("an-chessboard").getBoundingClientRect();
+        if (clientX < rect.left || clientX > rect.right || clientY < rect.top || clientY > rect.bottom) return -1;
+        const vc = Math.floor(((clientX - rect.left) / rect.width) * 8);
+        const vr = Math.floor(((clientY - rect.top) / rect.height) * 8);
+        if (vc < 0 || vc > 7 || vr < 0 || vr > 7) return -1;
+        const r = state.flipped ? 7 - vr : vr;
+        const c = state.flipped ? 7 - vc : vc;
+        return (r << 3) | c;
+      }
+
+      function tryCommitDrillSquareMove(fromSq, toSq) {
+        const pos = getCurrentPosition();
+        const legal = pos.generateLegalMoves(false).filter(m => m.from === fromSq && m.to === toSq);
+        if (legal.length === 0) return false;
+        if (legal.length > 1 && legal[0].promo) {
+          state.drill.pendingPromo = legal;
+          const box = el("an-promoChoices");
+          box.innerHTML = "";
+          [QUEEN, ROOK, BISHOP, KNIGHT].forEach(pt => {
+            const mv = legal.find(m => m.promo === pt);
+            if (!mv) return;
+            const btn = document.createElement("button");
+            btn.type = "button";
+            btn.className = "promo-btn";
+            btn.innerHTML = PIECE_SVGS[makePiece(pos.turn, pt)];
+            btn.addEventListener("click", () => {
+              el("an-promoOverlay").classList.remove("open");
+              state.drill.pendingPromo = null;
+              commitDrillMove(mv);
+            });
+            box.appendChild(btn);
+          });
+          el("an-promoOverlay").classList.add("open");
+          return true;
+        }
+        commitDrillMove(legal[0]);
+        return true;
+      }
+
+      function onDrillPointerDown(e) {
+        if (e.button !== undefined && e.button !== 0) return;
+        if (!state.drill.active || state.drill.pendingPromo) return;
+        const item = state.drill.items[state.drill.index];
+        if (item && item.status !== "pending" && item.solvedMove) {
+          const rec = state.moves[item.moveIndex];
+          const onFirstStep = !item.variant || item.variant.step === 1;
+          const canCompare = onFirstStep && rec && rec.move && ERROR_CATS.has(rec.category) && moveKey(item.solvedMove) !== moveKey(rec.move);
+          if (canCompare) {
+            const clickedSq = getDrillSquareFromPoint(e.clientX, e.clientY);
+            if (!state.drill.viewingGameMove && (clickedSq === rec.move.to || clickedSq === rec.move.from)) {
+              toggleDrillGameMove(true);
+              return;
+            }
+            if (state.drill.viewingGameMove && (clickedSq === item.solvedMove.to || clickedSq === rec.move.to)) {
+              toggleDrillGameMove(false);
+              return;
+            }
+          }
+        }
+        if (!item || item.status !== "pending") return;
+
+        const sq = getDrillSquareFromPoint(e.clientX, e.clientY);
+        if (sq < 0) return;
+
+        if (state.drill.selectedSq !== -1 && state.drill.selectedSq !== sq) {
+          if (tryCommitDrillSquareMove(state.drill.selectedSq, sq)) return;
+        }
+
+        const pos = getCurrentPosition();
+        const pc = pos.board[sq];
+        if (!pc || pieceColor(pc) !== pos.turn) {
+          state.drill.selectedSq = -1;
+          renderBoard();
+          return;
+        }
+
+        const wasAlreadySelected = state.drill.selectedSq === sq;
+        state.drill.selectedSq = sq;
+        const rect = el("an-chessboard").getBoundingClientRect();
+        state.drill.drag = {
+          fromSq: sq,
+          piece: pc,
+          startX: e.clientX,
+          startY: e.clientY,
+          dragging: false,
+          wasAlreadySelected,
+          sqSize: rect.width / 8
+        };
+        renderBoard();
+      }
+
+      function onDrillPointerMove(e) {
+        const d = state.drill.drag;
+        if (!d) return;
+        const dist = Math.hypot(e.clientX - d.startX, e.clientY - d.startY);
+        const ghost = el("tr-dragGhost");
+        if (!d.dragging && dist > 6) {
+          d.dragging = true;
+          ghost.style.width = d.sqSize + "px";
+          ghost.style.height = d.sqSize + "px";
+          ghost.innerHTML = PIECE_SVGS[d.piece];
+          ghost.style.display = "block";
+          const originPiece = el("an-chessboard").querySelector(`[data-sq="${d.fromSq}"] .piece-svg`);
+          if (originPiece) originPiece.classList.add("dragging-origin");
+        }
+        if (d.dragging) {
+          ghost.style.left = e.clientX + "px";
+          ghost.style.top = e.clientY + "px";
+        }
+      }
+
+      function onDrillPointerUp(e) {
+        const d = state.drill.drag;
+        if (!d) return;
+        state.drill.drag = null;
+        el("tr-dragGhost").style.display = "none";
+
+        if (d.dragging) {
+          const dropSq = getDrillSquareFromPoint(e.clientX, e.clientY);
+          if (dropSq >= 0 && dropSq !== d.fromSq) {
+            if (!tryCommitDrillSquareMove(d.fromSq, dropSq)) {
+              state.drill.selectedSq = -1;
+              renderBoard();
+            }
+          } else {
+            renderBoard();
+          }
+        } else if (d.wasAlreadySelected) {
+          state.drill.selectedSq = -1;
+          renderBoard();
+        }
+      }
+
+      function renderDrillPanel() {
+        const d = state.drill;
+        const total = d.items.length;
+        const doneCount = d.items.filter(it => it.status !== "pending").length;
+        const cleanCount = d.items.filter(it => it.status === "clean").length;
+        const fixedErrorsCount = d.items.filter(it =>
+          (it.status === "clean" || it.status === "retry") && ERROR_CATS.has(state.moves[it.moveIndex].category)
+        ).length;
+
+        el("an-drillSidePills").querySelectorAll(".side-pill").forEach(b => {
+          const v = b.dataset.drillSide === "both" ? "both" : parseInt(b.dataset.drillSide, 10);
+          b.classList.toggle("active", v === d.sideFilter);
+        });
+        el("an-drillScopePills").querySelectorAll(".side-pill").forEach(b => {
+          b.classList.toggle("active", b.dataset.drillScope === d.scopeFilter);
+        });
+
+        el("an-drillStatPos").textContent = total ? `${d.index + 1} / ${total}` : "0 / 0";
+        el("an-drillStatClean").textContent = String(cleanCount);
+        el("an-drillStatFixed").textContent = String(fixedErrorsCount);
+        el("an-drillProgressFill").style.width = total ? `${Math.round((doneCount / total) * 100)}%` : "0%";
+
+        const item = d.items[d.index];
+        const ctxEl = el("an-drillContext");
+        if (item) {
+          const rec = state.moves[item.moveIndex];
+          const num = Math.floor((rec.ply - 1) / 2) + 1;
+          const pref = rec.side === WHITE ? `${num}. Białe` : `${num}... Czarne`;
+          const isResolved = item.status !== "pending";
+          const cat = CATEGORIES[rec.category] || CATEGORIES.good;
+          const canInspectGameMove = isResolved && item.solvedMove && rec.move && moveKey(item.solvedMove) !== moveKey(rec.move);
+          ctxEl.innerHTML = `
+            <span style="font-family:var(--mono); font-weight:800; color:#fff;">${pref}</span>
+            ${canInspectGameMove
+              ? `<button type="button" class="drill-game-move-btn ${d.viewingGameMove ? "active" : ""}" data-toggle-game-move="1" title="Kliknij, aby zobaczyć na planszy ruch zagrany w partii">
+                   <span>${d.viewingGameMove ? "↩ Wróć do rozwiązania" : "→ W partii:"}</span>
+                   <strong style="font-family:var(--mono);">${SharedUtils.escapeHtml(rec.san)}</strong>
+                   <span style="color:${cat.color};">(${cat.label})</span>
+                 </button>`
+              : (isResolved
+                  ? `<span style="font-size:11.5px; color:#cfccc5;">W partii: <strong style="font-family:var(--mono);">${SharedUtils.escapeHtml(rec.san)}</strong> (<span style="color:${cat.color};">${cat.label}</span>)</span>`
+                  : `<span style="font-size:11.5px; color:var(--text-muted);">Ruch z partii ukryty — zagraj najlepszy!</span>`
+                )
+            }
+          `;
+        } else {
+          ctxEl.innerHTML = `<span style="color:var(--text-muted);">Brak ruchów do wyświetlenia.</span>`;
+        }
+
+        const fbBox = el("an-drillFeedbackBox");
+        fbBox.className = "feedback-box";
+        if (d.feedback.type === "error") fbBox.classList.add("fb-error");
+        else if (d.feedback.type === "hint") fbBox.classList.add("fb-hint");
+        else if (d.feedback.type === "success") fbBox.classList.add("fb-success");
+        el("an-drillFeedbackText").textContent = d.feedback.text;
+
+        const actBox = el("an-drillFeedbackActions");
+        actBox.innerHTML = "";
+        (d.feedback.actions || []).forEach(a => {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = a.cls || "btn";
+          btn.style.minHeight = "27px";
+          btn.style.fontSize = "11.5px";
+          btn.textContent = a.label;
+          btn.addEventListener("click", a.fn);
+          actBox.appendChild(btn);
+        });
+        const canSolve = !!item && item.status === "pending";
+        el("an-drillHint").disabled = !canSolve || d.hintLevel >= 2;
+        el("an-drillHint").textContent = (canSolve && d.hintLevel === 1) ? "💡 Pokaż strzałkę" : "💡 Podpowiedź";
+        el("an-drillReveal").disabled = !canSolve;
+
+        const varBox = el("an-drillVariantBox");
+        if (item && item.status !== "pending" && item.variant && item.variant.moves.length > 0) {
+          const v = item.variant;
+          const rec = state.moves[item.moveIndex];
+          varBox.classList.add("show");
+          el("an-drillVarTitle").textContent = v.title;
+          el("an-drillVarMeta").textContent = `Krok ${v.step}/${v.moves.length} • ${formatEval(v.evals[v.step] ?? 0, v.mates[v.step] ?? null)}`;
+
+          const canSwitch = !!(rec && rec.bestMove && item.solvedMove && moveKey(rec.bestMove) !== moveKey(item.solvedMove));
+          const swBtn = el("an-drillVarSwitch");
+          swBtn.style.display = canSwitch ? "inline-flex" : "none";
+          if (canSwitch) swBtn.textContent = v.isEngineBest ? "↩ Twój wariant" : `★ Linia #1 (${rec.bestSan})`;
+
+          el("an-drillVarMoves").innerHTML = v.moves.map((m, idx) => {
+            const active = !d.viewingGameMove && v.step === idx + 1 ? "active" : "";
+            return `<button type="button" class="dv-chip ${active}" data-drill-var-step="${idx + 1}">${SharedUtils.escapeHtml(m.label)}</button>`;
+          }).join("");
+
+          el("an-drillVarStart").disabled = !d.viewingGameMove && v.step <= 0;
+          el("an-drillVarPrev").disabled = !d.viewingGameMove && v.step <= 0;
+          el("an-drillVarNext").disabled = !d.viewingGameMove && v.step >= v.moves.length;
+          el("an-drillVarEnd").disabled = !d.viewingGameMove && v.step >= v.moves.length;
+        } else {
+          varBox.classList.remove("show");
+        }
+
+        // Podsumowanie po przejściu wszystkich ruchów
+        const sumWrap = el("an-drillSummaryWrap");
+        if (total > 0 && doneCount === total) {
+          const pct = Math.round((cleanCount / total) * 100);
+          const needRetry = d.items.filter(it => it.status === "retry" || it.status === "skipped");
+          sumWrap.style.display = "block";
+          sumWrap.innerHTML = `
+            <div class="drill-summary-card">
+              <div style="font-size:14px; font-weight:800; color:#fff;">🎉 Trening partii ukończony! (${pct}% bez błędu)</div>
+              <div style="font-size:12px; color:#dfdcd5;">
+                Przećwiczono ${total} ruchów • ${cleanCount} za 1. razem • ${fixedErrorsCount} poprawionych błędów z partii.
+              </div>
+              <div style="display:flex; gap:6px; flex-wrap:wrap;">
+                <button type="button" class="btn btn-primary" id="an-drillRestartAll">↻ Powtórz całą partię</button>
+                ${needRetry.length > 0 ? `<button type="button" class="btn btn-teal" id="an-drillRetryMissed">🎯 Powtórz tylko trudniejsze (${needRetry.length})</button>` : ""}
+              </div>
+            </div>
+          `;
+          el("an-drillRestartAll")?.addEventListener("click", () => startDrill(d.sideFilter, d.scopeFilter));
+          el("an-drillRetryMissed")?.addEventListener("click", () => {
+            state.drill.items = needRetry.map(it => ({
+              moveIndex: it.moveIndex,
+              status: "pending",
+              attempts: 0,
+              solvedPos: null,
+              solvedMove: null,
+              solvedSan: null,
+              solvedEval: undefined,
+              solvedMate: null,
+              variant: null
+            }));
+            loadDrillItem(0);
+          });
+        } else {
+          sumWrap.style.display = "none";
+          sumWrap.innerHTML = "";
+        }
+
+        // Pasek kolejki ruchów
+        el("an-drillQueueStrip").innerHTML = d.items.map((it, idx) => {
+          const rec = state.moves[it.moveIndex];
+          const num = Math.floor((rec.ply - 1) / 2) + 1;
+          const label = rec.side === WHITE ? `${num}.` : `${num}…`;
+          const statusCls = it.status === "clean" ? "solved-clean" : (it.status === "retry" ? "solved-retry" : (it.status === "skipped" ? "skipped" : ""));
+          const curCls = idx === d.index ? "current" : "";
+          const catColor = (CATEGORIES[rec.category] || CATEGORIES.good).color;
+          const text = it.status === "pending" ? `${label}?` : `${label}${SharedUtils.escapeHtml(it.solvedSan)}`;
+          return `<button type="button" class="dq-chip ${statusCls} ${curCls}" data-drill-jump="${idx}"><span class="dq-dot" style="background:${catColor};"></span>${text}</button>`;
+        }).join("");
+      }
+
+      function bindEvents() {
+        el("an-btnStart").addEventListener("click", () => {
+          if (state.drill.active) { loadDrillItem(0); return; }
+          stopAutoplay(); goToPly(0, false);
+        });
+        el("an-btnPrev").addEventListener("click", () => {
+          if (state.drill.active) { loadDrillItem(state.drill.index - 1); return; }
+          stopAutoplay(); goToPly((state.variant ? state.variant.step : state.currentPly) - 1, true);
+        });
+        el("an-btnNext").addEventListener("click", () => {
+          if (state.drill.active) { loadDrillItem(state.drill.index + 1); return; }
+          stopAutoplay(); goToPly((state.variant ? state.variant.step : state.currentPly) + 1, true);
+        });
+        el("an-btnEnd").addEventListener("click", () => {
+          if (state.drill.active) { loadDrillItem(state.drill.items.length - 1); return; }
+          stopAutoplay(); goToPly(state.variant ? state.variant.moves.length : state.moves.length, false);
+        });
+        el("an-btnPlay").addEventListener("click", toggleAutoplay);
+
+        el("an-btnFlip").addEventListener("click", () => { state.flipped = !state.flipped; renderAll(); });
+        el("an-btnArrow").addEventListener("click", () => {
+          state.showArrow = !state.showArrow;
+          el("an-btnArrow").classList.toggle("active", state.showArrow);
+          renderBoard();
+        });
+        el("an-btnSound").addEventListener("click", () => {
+          state.soundEnabled = !state.soundEnabled;
+          el("an-btnSound").classList.toggle("active", state.soundEnabled);
+        });
+        el("an-btnCopyPgn").addEventListener("click", () => {
+          if (!state.rawPgn) return;
+          const ok = SharedUtils.copyTextToClipboard(state.rawPgn);
+          SharedUtils.showToast(ok ? "Skopiowano zapis PGN!" : "Nie udało się skopiować PGN.");
+        });
+
+        el("an-btnOpenImport").addEventListener("click", openImportModal);
+        el("an-btnResetGame").addEventListener("click", resetGame);
+        el("an-btnCloseImport").addEventListener("click", closeImportModal);
+        el("an-btnCancelImport").addEventListener("click", closeImportModal);
+        el("an-btnStartImport").addEventListener("click", startImportAndAnalyze);
+        el("an-btnClearPgn").addEventListener("click", () => { el("an-pgnInput").value = ""; syncPickerLabelsFromPgn(); });
+        el("an-btnLoadSample").addEventListener("click", () => {
+          el("an-pgnInput").value = SAMPLE_PGN;
+          syncPickerLabelsFromPgn();
+          SharedUtils.showToast("Wklejono Partię Operową (1858)!");
+        });
+        el("an-pgnInput").addEventListener("input", syncPickerLabelsFromPgn);
+        el("an-btnPickWhite").addEventListener("click", () => setPickerSide(WHITE));
+        el("an-btnPickBlack").addEventListener("click", () => setPickerSide(BLACK));
+
+        el("an-btnRunEngine").addEventListener("click", runLiveEngine);
+        el("an-btnEngineArrow").addEventListener("click", () => {
+          state.showEngineArrow = !state.showEngineArrow;
+          el("an-btnEngineArrow").classList.toggle("active", state.showEngineArrow);
+          renderEvalBar();
+          renderBoard();
+        });
+
+        el("an-btnExitVariant").addEventListener("click", exitVariant);
+        el("an-btnDeepenVariant").addEventListener("click", deepenVariant);
+
+        // Kliknięcie listy ruchów
+        el("an-moveList").addEventListener("click", (e) => {
+          const btn = e.target.closest("[data-ply], [data-var-step]");
+          if (!btn) return;
+          stopAutoplay();
+          if (btn.dataset.varStep) goToPly(parseInt(btn.dataset.varStep, 10), true);
+          else if (btn.dataset.ply) goToPly(parseInt(btn.dataset.ply, 10), true);
+        });
+
+        // Kliknięcie punktów zwrotnych
+        el("an-turningPoints").addEventListener("click", (e) => {
+          const chip = e.target.closest("[data-jump-ply]");
+          if (!chip) return;
+          stopAutoplay();
+          state.variant = null;
+          goToPly(parseInt(chip.dataset.jumpPly, 10), true);
+        });
+
+        // Kliknięcie wykresu oceny
+        el("an-evalGraph").addEventListener("click", (e) => {
+          if (state.moves.length === 0) return;
+          const rect = e.currentTarget.getBoundingClientRect();
+          const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+          stopAutoplay();
+          state.variant = null;
+          goToPly(Math.round(ratio * state.moves.length), true);
+        });
+
+        // Tryb Treningu Partii
+        el("an-btnStartDrill").addEventListener("click", () => startDrill(state.userSide, "errors"));
+        el("an-btnExitDrill").addEventListener("click", exitDrill);
+        el("an-chessboard").addEventListener("pointerdown", onDrillPointerDown);
+        window.addEventListener("pointermove", onDrillPointerMove);
+        window.addEventListener("pointerup", onDrillPointerUp);
+        window.addEventListener("pointercancel", onDrillPointerUp);
+        el("an-promoOverlay").addEventListener("click", (e) => {
+          if (e.target === el("an-promoOverlay")) {
+            el("an-promoOverlay").classList.remove("open");
+            state.drill.pendingPromo = null;
+          }
+        });
+
+        el("an-drillSidePills").addEventListener("click", (e) => {
+          const btn = e.target.closest("[data-drill-side]");
+          if (!btn) return;
+          const sideVal = btn.dataset.drillSide === "both" ? "both" : parseInt(btn.dataset.drillSide, 10);
+          startDrill(sideVal, state.drill.scopeFilter);
+        });
+        el("an-drillScopePills").addEventListener("click", (e) => {
+          const btn = e.target.closest("[data-drill-scope]");
+          if (!btn) return;
+          startDrill(state.drill.sideFilter, btn.dataset.drillScope);
+        });
+
+        el("an-drillHint").addEventListener("click", giveDrillHint);
+        el("an-drillReveal").addEventListener("click", revealDrillMove);
+        el("an-drillVarStart").addEventListener("click", () => stepDrillVariant(0, false));
+        el("an-drillVarPrev").addEventListener("click", () => {
+          const v = state.drill.items[state.drill.index]?.variant;
+          if (v) stepDrillVariant(v.step - 1, true);
+        });
+        el("an-drillVarNext").addEventListener("click", () => {
+          const v = state.drill.items[state.drill.index]?.variant;
+          if (v) stepDrillVariant(v.step + 1, true);
+        });
+        el("an-drillVarEnd").addEventListener("click", () => {
+          const v = state.drill.items[state.drill.index]?.variant;
+          if (v) stepDrillVariant(v.moves.length, false);
+        });
+        el("an-drillVarDeepen").addEventListener("click", deepenDrillVariant);
+        el("an-drillVarSwitch").addEventListener("click", switchDrillVariantSource);
+        el("an-drillVarMoves").addEventListener("click", (e) => {
+          const chip = e.target.closest("[data-drill-var-step]");
+          if (chip) stepDrillVariant(parseInt(chip.dataset.drillVarStep, 10), true);
+        });
+        el("an-drillQueueStrip").addEventListener("click", (e) => {
+          const chip = e.target.closest("[data-drill-jump]");
+          if (chip) loadDrillItem(parseInt(chip.dataset.drillJump, 10));
+        });
+        el("an-drillContext").addEventListener("click", (e) => {
+          if (e.target.closest("[data-toggle-game-move]")) toggleDrillGameMove();
+        });
+
+        // Delegacja kliknięć w wykryte otwarcia (nagłówek, pasek, silnik)
+        el("analysisView").addEventListener("click", (e) => {
+          const btn = e.target.closest("[data-open-trainer]");
+          if (btn) AppRouter.openInTrainer(btn.dataset.openTrainer, "train");
+        });
+
+        // Zamykanie modali kliknięciem w tło
+        el("an-pgnModal").addEventListener("click", (e) => { if (e.target === el("an-pgnModal")) closeImportModal(); });
+      }
+
+      function handleKeydown(e) {
+        if (el("an-pgnModal").classList.contains("open")) {
+          if (e.key === "Escape") closeImportModal();
+          return;
+        }
+        if (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA" || e.target.tagName === "SELECT") return;
+        if (state.drill.active) {
+          if (e.key === "Escape") {
+            if (state.drill.pendingPromo) {
+              el("an-promoOverlay").classList.remove("open");
+              state.drill.pendingPromo = null;
+            } else {
+              exitDrill();
+            }
+            return;
+          }
+          if (e.key === "ArrowLeft") { e.preventDefault(); loadDrillItem(state.drill.index - 1); return; }
+          if (e.key === "ArrowRight") { e.preventDefault(); loadDrillItem(state.drill.index + 1); return; }
+          if (e.key === "Home") { e.preventDefault(); loadDrillItem(0); return; }
+          if (e.key === "End") { e.preventDefault(); loadDrillItem(state.drill.items.length - 1); return; }
+          return;
+        }
+        if (e.key === "ArrowLeft") { e.preventDefault(); stopAutoplay(); goToPly((state.variant ? state.variant.step : state.currentPly) - 1, true); }
+        else if (e.key === "ArrowRight") { e.preventDefault(); stopAutoplay(); goToPly((state.variant ? state.variant.step : state.currentPly) + 1, true); }
+        else if (e.key === "Home") { e.preventDefault(); stopAutoplay(); goToPly(0, false); }
+        else if (e.key === "End") { e.preventDefault(); stopAutoplay(); goToPly(state.variant ? state.variant.moves.length : state.moves.length, false); }
+        else if (e.key === " ") { e.preventDefault(); toggleAutoplay(); }
+      }
+
+      function loadSavedGame(gameId) {
+        const g = savedGames.find(x => x.id === gameId);
+        if (!g) {
+          SharedUtils.showToast("Nie znaleziono zapisanej partii.");
+          return;
+        }
+        stopAutoplay();
+        if (state.analyzing) {
+          state.cancelToken++;
+          state.analyzing = false;
+          StockfishEngine.stop();
+        }
+        el("an-importError").classList.remove("show");
+        el("an-importProgress").classList.remove("show");
+        el("an-btnStartImport").disabled = false;
+        el("an-pgnInput").value = g.pgn || "";
+        syncPickerLabelsFromPgn();
+        setPickerSide(g.userSide === BLACK ? BLACK : WHITE);
+        el("an-importDepth").value = String(typeof g.depth === "number" ? g.depth : 3);
+        el("an-importFlipBlack").checked = g.userSide === BLACK;
+        el("an-pgnModal").classList.add("open");
+        startImportAndAnalyze({ existingGameId: g.id });
+      }
+
+      function deleteSavedGame(gameId) {
+        const idx = savedGames.findIndex(x => x.id === gameId);
+        if (idx === -1) return;
+        savedGames.splice(idx, 1);
+        if (state.currentGameId === gameId) state.currentGameId = null;
+        persistGames();
+        SharedUtils.showToast("Usunięto partię z historii.");
+      }
+
+      function getStatsData() {
+        const eloValues = savedGames.map(g => g.eloUser).filter(v => typeof v === "number" && Number.isFinite(v));
+        const accValues = savedGames.map(g => g.accuracyUser).filter(v => typeof v === "number" && Number.isFinite(v));
+        const avgElo = eloValues.length ? Math.round(eloValues.reduce((a, b) => a + b, 0) / eloValues.length) : null;
+        const avgAcc = accValues.length ? (accValues.reduce((a, b) => a + b, 0) / accValues.length) : null;
+        let totalFixedErrors = 0;
+        let totalErrorsAllGames = 0;
+        for (const g of savedGames) {
+          const fixedLen = Array.isArray(g.fixedErrorMoves) ? g.fixedErrorMoves.length : 0;
+          totalFixedErrors += fixedLen;
+          const denom = fixedLen > (g.totalErrorsUser || 0) ? (g.totalErrorsAll || fixedLen) : (g.totalErrorsUser || 0);
+          totalErrorsAllGames += denom;
+        }
+        return {
+          games: savedGames,
+          gamesCount: savedGames.length,
+          ratedGamesCount: eloValues.length,
+          avgElo,
+          avgAcc,
+          totalFixedErrors,
+          totalErrorsAllGames
+        };
+      }
+
+      function exportState() {
+        return { games: savedGames };
+      }
+
+      function importState(data) {
+        if (data && Array.isArray(data.games)) {
+          const seenKeys = new Set();
+          savedGames = data.games.filter(g => {
+            if (!g || typeof g.pgn !== "string" || !g.pgn.trim()) return false;
+            const key = getSavedGameKey(g) || normalizePgnKey(g.pgn);
+            if (seenKeys.has(key)) return false;
+            seenKeys.add(key);
+            return true;
+          });
+          persistGames();
+        }
+      }
+
+      function getSummaryForHome() {
+        if (state.moves.length > 0) {
+          return {
+            title: `${state.headers.White || "Białe"} – ${state.headers.Black || "Czarne"}`,
+            opening: state.detectedOpening ? `${state.detectedOpening.line.eco} ${state.detectedOpening.line.name}` : `${state.moves.length} półruchów`,
+            accText: state.accuracy.white !== null ? `B: ${state.accuracy.white.toFixed(0)}% / C: ${state.accuracy.black.toFixed(0)}%` : ""
+          };
+        }
+        if (savedGames.length > 0) {
+          const last = savedGames[0];
+          return {
+            title: `${last.white} – ${last.black}`,
+            opening: last.openingName ? `${last.openingEco} ${last.openingName}` : `${last.movesCount || 0} półruchów`,
+            accText: last.eloUser != null ? `~${last.eloUser} Elo` : ""
+          };
+        }
+        return null;
+      }
+
+      function init() {
+        bindEvents();
+        renderAll();
+      }
+
+      return {
+        init,
+        openImportModal,
+        stopAutoplay,
+        handleKeydown,
+        getSummaryForHome,
+        loadSavedGame,
+        deleteSavedGame,
+        getStatsData,
+        exportState,
+        importState
+      };
+    })();
