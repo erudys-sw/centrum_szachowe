@@ -89,6 +89,7 @@ const TrainerApp = (() => {
     groupVariants: true,
     expandedFamilyKey: null,
     expandedExploreFamily: null,
+    variantBrowsePath: [],
 
     // Filtr poziomu zaawansowania w Odkrywaczu (0 = wszystkie, 1/2/3 = poziom)
     exploreDiff: 0,
@@ -110,6 +111,320 @@ const TrainerApp = (() => {
     if (typeof AppRouter !== "undefined" && AppRouter.refreshDashboards) {
       AppRouter.refreshDashboards();
     }
+  }
+
+  // --- HIERARCHIA WARIANTÓW (OKRUSZKI / DRILL-DOWN) ---
+  let _hierarchyCache = {
+    count: -1,
+    firstId: "",
+    lastId: "",
+    rootLines: new Map(),
+    rootTrees: new Map()
+  };
+
+  function slugSimple(text) {
+    return String(text || "")
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-+|-+$/g, "") || "other";
+  }
+
+  function getOpeningPathSegments(op) {
+    const full = String((op && op.name) || "").trim();
+    if (!full) return ["Inne"];
+    const colonIdx = full.indexOf(":");
+    if (colonIdx < 0) return [full];
+    const root = full.slice(0, colonIdx).trim() || "Inne";
+    const rest = full.slice(colonIdx + 1).trim();
+    if (!rest) return [root];
+
+    const parts = [];
+    let buf = "";
+    let parenDepth = 0;
+    for (let i = 0; i < rest.length; i++) {
+      const ch = rest[i];
+      if (ch === "(") parenDepth++;
+      else if (ch === ")" && parenDepth > 0) parenDepth--;
+      if ((ch === "," || ch === ":") && parenDepth === 0) {
+        const trimmed = buf.trim();
+        if (trimmed) parts.push(trimmed);
+        buf = "";
+      } else {
+        buf += ch;
+      }
+    }
+    const last = buf.trim();
+    if (last) parts.push(last);
+    return parts.length ? [root, ...parts] : [root];
+  }
+
+  function getRootName(op) {
+    return getOpeningPathSegments(op)[0];
+  }
+
+  function getRootKey(op) {
+    return `root:${slugSimple(getRootName(op))}`;
+  }
+
+  function ensureHierarchyCache() {
+    const all = OpeningBook.getAll();
+    const firstId = all.length ? all[0].id : "";
+    const lastId = all.length ? all[all.length - 1].id : "";
+    if (
+      _hierarchyCache.count === all.length &&
+      _hierarchyCache.firstId === firstId &&
+      _hierarchyCache.lastId === lastId
+    ) {
+      return _hierarchyCache;
+    }
+    const rootLines = new Map();
+    for (let i = 0; i < all.length; i++) {
+      const op = all[i];
+      const key = getRootKey(op);
+      if (!rootLines.has(key)) rootLines.set(key, []);
+      rootLines.get(key).push(op);
+    }
+    _hierarchyCache = {
+      count: all.length,
+      firstId,
+      lastId,
+      rootLines,
+      rootTrees: new Map()
+    };
+    return _hierarchyCache;
+  }
+
+  function createTreeNode(label, path) {
+    return { label, path, directLines: [], children: new Map(), totalLines: 0 };
+  }
+
+  function finalizeTreeNode(node) {
+    node.directLines.sort((a, b) =>
+      (a.diff || 1) - (b.diff || 1) ||
+      a.length - b.length ||
+      (a.eco || "").localeCompare(b.eco || "")
+    );
+    node.totalLines = node.directLines.length;
+    for (const child of node.children.values()) {
+      finalizeTreeNode(child);
+      node.totalLines += child.totalLines;
+    }
+  }
+
+  function buildFamilyTree(lines, rootLabelOverride = null) {
+    const rootLabel = rootLabelOverride || (lines.length ? getRootName(lines[0]) : "Otwarcie");
+    const root = createTreeNode(rootLabel, [rootLabel]);
+    for (let i = 0; i < lines.length; i++) {
+      const op = lines[i];
+      const segs = getOpeningPathSegments(op);
+      let node = root;
+      for (let d = 1; d < segs.length; d++) {
+        const seg = segs[d];
+        const segKey = seg.toLowerCase();
+        if (!node.children.has(segKey)) {
+          node.children.set(segKey, createTreeNode(seg, [...node.path, seg]));
+        }
+        node = node.children.get(segKey);
+      }
+      node.directLines.push(op);
+    }
+    finalizeTreeNode(root);
+    return root;
+  }
+
+  function getRootTree(rootKey) {
+    const cache = ensureHierarchyCache();
+    if (!cache.rootTrees.has(rootKey)) {
+      const lines = cache.rootLines.get(rootKey) || [];
+      if (!lines.length) return null;
+      cache.rootTrees.set(rootKey, buildFamilyTree(lines));
+    }
+    return cache.rootTrees.get(rootKey);
+  }
+
+  function resolveTreeNode(rootNode, path) {
+    if (!rootNode || !Array.isArray(path) || path.length <= 1) return rootNode;
+    if (String(path[0]).toLowerCase() !== rootNode.label.toLowerCase()) return rootNode;
+    let node = rootNode;
+    for (let i = 1; i < path.length; i++) {
+      const next = node.children.get(String(path[i]).toLowerCase());
+      if (!next) break;
+      node = next;
+    }
+    return node;
+  }
+
+  function getDefaultBrowsePath(op) {
+    const parts = getOpeningPathSegments(op);
+    if (parts.length <= 1) return parts;
+    const tree = getRootTree(getRootKey(op));
+    const exactNode = resolveTreeNode(tree, parts);
+    if (exactNode && (exactNode.children.size > 0 || exactNode.directLines.length > 1)) {
+      return parts.slice();
+    }
+    return parts.slice(0, -1);
+  }
+
+  function nodeHasLine(node, id) {
+    if (!node || !id) return false;
+    for (let i = 0; i < node.directLines.length; i++) {
+      if (node.directLines[i].id === id) return true;
+    }
+    for (const child of node.children.values()) {
+      if (nodeHasLine(child, id)) return true;
+    }
+    return false;
+  }
+
+  function countNodeMastered(node) {
+    let cnt = 0;
+    for (let i = 0; i < node.directLines.length; i++) {
+      if (state.mastered[node.directLines[i].id]) cnt++;
+    }
+    for (const child of node.children.values()) {
+      cnt += countNodeMastered(child);
+    }
+    return cnt;
+  }
+
+  function getNodeMinDiff(node) {
+    let min = 3;
+    for (let i = 0; i < node.directLines.length; i++) {
+      const d = node.directLines[i].diff || 1;
+      if (d < min) min = d;
+    }
+    for (const child of node.children.values()) {
+      const cd = getNodeMinDiff(child);
+      if (cd < min) min = cd;
+    }
+    return min;
+  }
+
+  function formatPlyMove(plyIdx, san) {
+    const moveNum = (plyIdx >> 1) + 1;
+    return plyIdx % 2 === 0 ? `${moveNum}.${san}` : `${moveNum}…${san}`;
+  }
+
+  function formatMovePreview(op, maxPlies = 8) {
+    return op.moves
+      .slice(0, maxPlies)
+      .map((m, i) => (i % 2 === 0 ? `${(i >> 1) + 1}.${m}` : m))
+      .join(" ") + (op.length > maxPlies ? "…" : "");
+  }
+
+  function formatDirectLineLabels(lines, isRoot = false) {
+    const labels = new Map();
+    if (!lines.length) return labels;
+    if (lines.length === 1) {
+      const op = lines[0];
+      labels.set(op.id, isRoot ? `Główna (${op.eco})` : `Główna · ${op.eco}`);
+      return labels;
+    }
+
+    const draft = lines.map(op => {
+      const last = op.length > 0 ? formatPlyMove(op.length - 1, op.moves[op.length - 1]) : `${op.length}p`;
+      return { op, label: `${op.eco} · ${last}` };
+    });
+
+    const freq = new Map();
+    for (const d of draft) freq.set(d.label, (freq.get(d.label) || 0) + 1);
+
+    const finalFreq = new Map();
+    for (const d of draft) {
+      let lbl = d.label;
+      if ((freq.get(lbl) || 0) > 1) {
+        const peers = draft.filter(x => x.label === d.label && x.op.id !== d.op.id).map(x => x.op);
+        let diffLabel = "";
+        for (let p = 0; p < d.op.length; p++) {
+          const tok = d.op.moves[p];
+          if (peers.some(peer => peer.moves[p] !== tok)) {
+            diffLabel = formatPlyMove(p, tok);
+            break;
+          }
+        }
+        lbl = diffLabel ? `${lbl} (${diffLabel})` : `${lbl} · ${d.op.length}p`;
+      }
+      const seen = finalFreq.get(lbl) || 0;
+      finalFreq.set(lbl, seen + 1);
+      labels.set(d.op.id, seen > 0 ? `${lbl} #${seen + 1}` : lbl);
+    }
+    return labels;
+  }
+
+  function renderBreadcrumbSelectorHtml(tree, browsePath, activeId, compact = false) {
+    const node = resolveTreeNode(tree, browsePath);
+    if (!node) return "";
+    const canGoUp = node.path.length > 1;
+    const parentPathJson = canGoUp ? SharedUtils.escapeHtml(JSON.stringify(node.path.slice(0, -1))) : "";
+
+    const crumbsHtml = node.path.map((seg, idx) => {
+      const isLast = idx === node.path.length - 1;
+      const crumbPath = node.path.slice(0, idx + 1);
+      if (isLast) {
+        return `<span class="vc-crumb current">${SharedUtils.escapeHtml(seg)}</span>`;
+      }
+      return `<button type="button" class="vc-crumb" data-drill-path="${SharedUtils.escapeHtml(JSON.stringify(crumbPath))}" title="Wróć do: ${SharedUtils.escapeHtml(seg)}">${SharedUtils.escapeHtml(seg)}</button><span class="vc-sep" aria-hidden="true">›</span>`;
+    }).join("");
+
+    const directLabels = formatDirectLineLabels(node.directLines, node.path.length === 1);
+    const directHtml = node.directLines.map(op => {
+      const isAct = op.id === activeId;
+      const isMast = !!state.mastered[op.id];
+      const lbl = directLabels.get(op.id) || op.eco;
+      const title = `${op.eco} • ${op.name} • ${formatMovePreview(op, 12)} (${op.length} półr.)`;
+      return `
+        <button type="button" class="variant-pill is-direct ${isAct ? "active" : ""}" data-pick-op="${SharedUtils.escapeHtml(op.id)}" title="${SharedUtils.escapeHtml(title)}">
+          <span>${SharedUtils.escapeHtml(lbl)}</span>
+          ${isMast ? `<span class="vp-check">✓</span>` : ""}
+        </button>
+      `;
+    }).join("");
+
+    const childrenSorted = Array.from(node.children.values()).sort((a, b) =>
+      (getNodeMinDiff(a) - getNodeMinDiff(b)) || a.label.localeCompare(b.label, "pl")
+    );
+
+    const childrenHtml = childrenSorted.map(child => {
+      const isLeaf = child.children.size === 0 && child.directLines.length === 1;
+      if (isLeaf) {
+        const leafOp = child.directLines[0];
+        const isAct = leafOp.id === activeId;
+        const isMast = !!state.mastered[leafOp.id];
+        const title = `${leafOp.eco} • ${leafOp.name} • ${formatMovePreview(leafOp, 12)} (${leafOp.length} półr.)`;
+        return `
+          <button type="button" class="variant-pill ${isAct ? "active" : ""}" data-pick-op="${SharedUtils.escapeHtml(leafOp.id)}" title="${SharedUtils.escapeHtml(title)}">
+            <span>${SharedUtils.escapeHtml(child.label)}</span>
+            ${isMast ? `<span class="vp-check">✓</span>` : ""}
+          </button>
+        `;
+      }
+      const hasActive = nodeHasLine(child, activeId);
+      const mastCnt = countNodeMastered(child);
+      const allMast = mastCnt > 0 && mastCnt === child.totalLines;
+      const title = `Otwórz podwarianty: ${child.path.join(" › ")} (${child.totalLines} ${plPlural(child.totalLines, "linia", "linie", "linii")})`;
+      return `
+        <button type="button" class="variant-pill is-branch ${hasActive ? "has-active" : ""}" data-drill-path="${SharedUtils.escapeHtml(JSON.stringify(child.path))}" title="${SharedUtils.escapeHtml(title)}">
+          <span>${SharedUtils.escapeHtml(child.label)}</span>
+          ${allMast ? `<span class="vp-check">✓</span>` : ""}
+          <span class="vp-branch-cnt">${child.totalLines} ▸</span>
+        </button>
+      `;
+    }).join("");
+
+    return `
+      <div class="variant-selector-label">
+        <div class="vc-bar">
+          ${canGoUp ? `<button type="button" class="vc-back-btn" data-drill-path="${parentPathJson}" title="Poziom wyżej">←</button>` : ""}
+          <div class="vc-crumbs">${crumbsHtml}</div>
+        </div>
+        <span class="variants-count-tag">${node.totalLines} ${plPlural(node.totalLines, "linia", "linie", "linii")}</span>
+      </div>
+      <div class="variant-pills ${compact ? "is-compact" : ""}">
+        ${directHtml}${childrenHtml}
+      </div>
+    `;
   }
 
   function getActiveOpening() {
@@ -176,6 +491,7 @@ const TrainerApp = (() => {
     const op = OpeningBook.getById(openingId) || OpeningBook.getAll()[0];
     if (!op) return;
     state.selectedId = op.id;
+    state.variantBrowsePath = getDefaultBrowsePath(op);
     if (modeOverride) state.mode = modeOverride;
     state.pos = new Position();
     state.historyPos = [state.pos.clone()];
@@ -584,7 +900,7 @@ const TrainerApp = (() => {
     const famMap = new Map();
     const families = [];
     for (const op of sourceList) {
-      const key = op.groupId || `solo:${op.id}`;
+      const key = getRootKey(op);
       if (!famMap.has(key)) {
         const arr = [];
         famMap.set(key, arr);
@@ -619,7 +935,7 @@ const TrainerApp = (() => {
     }
 
     if (!nextOp) return;
-    state.expandedFamilyKey = nextOp.groupId || null;
+    state.expandedFamilyKey = getRootKey(nextOp);
     loadOpening(nextOp.id, state.mode === "explore" ? "train" : state.mode, true);
     const escId = typeof CSS !== "undefined" && CSS.escape ? CSS.escape(nextOp.id) : nextOp.id.replace(/"/g, '\\"');
     const activeBtn = el("tr-repertoireList")?.querySelector(`[data-pick-op="${escId}"]`);
@@ -632,7 +948,7 @@ const TrainerApp = (() => {
     if (pool.length === 0) return;
     const others = pool.filter(o => o.id !== state.selectedId);
     const chosen = (others.length ? others : pool)[Math.floor(Math.random() * (others.length || pool.length))];
-    state.expandedFamilyKey = chosen.groupId || null;
+    state.expandedFamilyKey = getRootKey(chosen);
     loadOpening(chosen.id, state.mode === "explore" ? "train" : state.mode, true);
   }
 
@@ -987,27 +1303,15 @@ const TrainerApp = (() => {
     favBtn.classList.toggle("is-fav", isFav);
     favBtn.textContent = isFav ? "★" : "☆";
 
-    // Selektor wariantów w rodzinie (posortowane wg poziomu trudności)
-    const variants = op.groupId ? sortLinesByDiff(OpeningBook.getGroupVariants(op.groupId)) : [];
+    // Selektor wariantów w postaci okruszków (poziomy zagłębienia)
+    const rootTree = getRootTree(getRootKey(op));
     const varWrap = el("tr-variantSelectorWrap");
-    if (variants.length > 1) {
+    if (rootTree && rootTree.totalLines > 1) {
       varWrap.style.display = "flex";
-      varWrap.innerHTML = `
-        <div class="variant-selector-label">
-          <span>Warianty: ${SharedUtils.escapeHtml(op.groupName || op.name)}</span>
-          <span class="variants-count-tag">${variants.length} ${plPlural(variants.length, "linia", "linie", "linii")}</span>
-        </div>
-        <div class="variant-pills">
-          ${variants.map(v => `
-            <button type="button" class="variant-pill ${v.id === op.id ? "active" : ""}" data-pick-op="${SharedUtils.escapeHtml(v.id)}">
-              <span>${SharedUtils.escapeHtml(v.variantName || v.name)}</span>
-              ${state.mastered[v.id] ? `<span class="vp-check">✓</span>` : ""}
-            </button>
-          `).join("")}
-        </div>
-      `;
+      varWrap.innerHTML = renderBreadcrumbSelectorHtml(rootTree, state.variantBrowsePath, op.id, false);
     } else {
       varWrap.style.display = "none";
+      varWrap.innerHTML = "";
     }
 
     // Strona ćwiczenia
@@ -1150,15 +1454,15 @@ const TrainerApp = (() => {
       return;
     }
 
-    // Tryb głównych otwarć (akordeon): jedno główne otwarcie = jedna karta, warianty zwinięte domyślnie
+    // Tryb głównych otwarć: jedno otwarcie bazowe (np. Ruy Lopez) = jedna karta, w środku okruszki
     const families = [];
     const famMap = new Map();
     for (const op of filtered) {
-      const key = op.groupId || `solo:${op.id}`;
+      const key = getRootKey(op);
       if (!famMap.has(key)) {
         const f = {
           key,
-          groupName: op.groupName || op.name,
+          groupName: getRootName(op),
           category: op.category || "Inne",
           lines: []
         };
@@ -1173,6 +1477,9 @@ const TrainerApp = (() => {
     });
     sortFamiliesByDiff(families);
 
+    const activeOp = getActiveOpening();
+    const activeRootKey = activeOp ? getRootKey(activeOp) : null;
+
     listEl.innerHTML = families.map(f => {
       if (f.lines.length === 1) return renderFlatCard(f.lines[0]);
 
@@ -1184,34 +1491,45 @@ const TrainerApp = (() => {
       const diffsPresent = [1, 2, 3].filter(d => f.lines.some(l => (l.diff || 1) === d));
       const dotsHtml = diffsPresent.map(d => `<span class="exp-diff-dot exp-diff-dot-${d}" title="${DIFF_META[d].label}"></span>`).join("");
 
-      const subsHtml = !isExpanded ? "" : f.lines.map(v => {
-        const vSel = v.id === state.selectedId ? "selected" : "";
-        const vDot = v.side === WHITE ? "side-dot-w" : "side-dot-b";
-        const vDm = DIFF_META[v.diff || 1] || DIFF_META[1];
-        const vMast = !!state.mastered[v.id];
-        const vFav = state.favorites.has(v.id);
-        const vPrev = v.moves.slice(0, 6).map((m, i) => (i % 2 === 0 ? `${(i >> 1) + 1}.${m}` : m)).join(" ");
-        return `
-          <button type="button" class="op-sub-item ${vSel}" data-pick-op="${SharedUtils.escapeHtml(v.id)}">
-            <div class="op-sub-top">
-              <div class="op-item-left">
-                <span class="side-dot ${vDot}" title="${v.side === WHITE ? "Białe" : "Czarne"}"></span>
-                <span class="eco-badge">${SharedUtils.escapeHtml(v.eco)}</span>
-                <span class="op-sub-name">${SharedUtils.escapeHtml(v.variantName || v.name)}</span>
-              </div>
-              <div class="op-item-badges">
-                <span class="diff-badge ${vDm.cls}">${vDm.label.split(" ")[0]}</span>
-                ${vFav ? `<span style="color:#f7c631;font-size:11px;">★</span>` : ""}
-                ${vMast ? `<span class="mastered-tag">✓</span>` : ""}
-              </div>
-            </div>
-            <div class="op-item-meta">
-              <span class="op-item-moves">${SharedUtils.escapeHtml(vPrev)}${v.length > 6 ? "…" : ""}</span>
-              <span>${v.length} półr.</span>
-            </div>
-          </button>
-        `;
-      }).join("");
+      let subsHtml = "";
+      if (isExpanded) {
+        if (isSearching) {
+          subsHtml = f.lines.map(v => {
+            const vSel = v.id === state.selectedId ? "selected" : "";
+            const vDot = v.side === WHITE ? "side-dot-w" : "side-dot-b";
+            const vDm = DIFF_META[v.diff || 1] || DIFF_META[1];
+            const vMast = !!state.mastered[v.id];
+            const vFav = state.favorites.has(v.id);
+            const vPrev = formatMovePreview(v, 6);
+            return `
+              <button type="button" class="op-sub-item ${vSel}" data-pick-op="${SharedUtils.escapeHtml(v.id)}">
+                <div class="op-sub-top">
+                  <div class="op-item-left">
+                    <span class="side-dot ${vDot}" title="${v.side === WHITE ? "Białe" : "Czarne"}"></span>
+                    <span class="eco-badge">${SharedUtils.escapeHtml(v.eco)}</span>
+                    <span class="op-sub-name">${SharedUtils.escapeHtml(v.name)}</span>
+                  </div>
+                  <div class="op-item-badges">
+                    <span class="diff-badge ${vDm.cls}">${vDm.label.split(" ")[0]}</span>
+                    ${vFav ? `<span style="color:#f7c631;font-size:11px;">★</span>` : ""}
+                    ${vMast ? `<span class="mastered-tag">✓</span>` : ""}
+                  </div>
+                </div>
+                <div class="op-item-meta">
+                  <span class="op-item-moves">${SharedUtils.escapeHtml(vPrev)}</span>
+                  <span>${v.length} półr.</span>
+                </div>
+              </button>
+            `;
+          }).join("");
+        } else {
+          const famTree = buildFamilyTree(f.lines, f.groupName);
+          const browsePath = activeRootKey === f.key ? state.variantBrowsePath : [f.groupName];
+          subsHtml = `<div class="variant-selector is-in-rep">${renderBreadcrumbSelectorHtml(famTree, browsePath, state.selectedId, true)}</div>`;
+        }
+      }
+
+      const activePath = selectedInFam ? getOpeningPathSegments(selectedInFam).slice(1).join(" › ") : "";
 
       return `
         <div class="op-family ${isExpanded ? "" : "collapsed"}">
@@ -1229,7 +1547,7 @@ const TrainerApp = (() => {
                 </div>
               </div>
               <div class="op-item-meta">
-                <span class="op-item-moves">${SharedUtils.escapeHtml(f.category)} • ${selectedInFam ? `Aktywny: ${SharedUtils.escapeHtml(selectedInFam.variantName || selectedInFam.name)}` : "Kliknij, aby wybrać wariant"}</span>
+                <span class="op-item-moves">${SharedUtils.escapeHtml(f.category)} • ${selectedInFam ? `Aktywny: ${SharedUtils.escapeHtml(activePath || "Linia główna")}` : "Kliknij, aby wybrać wariant"}</span>
                 <span class="exp-diff-dots">${dotsHtml}</span>
               </div>
             </button>
@@ -1492,6 +1810,18 @@ const TrainerApp = (() => {
     });
 
     el("tr-variantSelectorWrap")?.addEventListener("click", (e) => {
+      const drill = e.target.closest("[data-drill-path]");
+      if (drill) {
+        try {
+          const parsed = JSON.parse(drill.dataset.drillPath);
+          if (Array.isArray(parsed)) {
+            state.variantBrowsePath = parsed;
+            renderActiveCard();
+            renderLibraryOrExplorer();
+          }
+        } catch (_) {}
+        return;
+      }
       const btn = e.target.closest("[data-pick-op]");
       if (btn) loadOpening(btn.dataset.pickOp, state.mode);
     });
@@ -1519,6 +1849,18 @@ const TrainerApp = (() => {
     });
 
     el("tr-repertoireList")?.addEventListener("click", (e) => {
+      const drill = e.target.closest("[data-drill-path]");
+      if (drill) {
+        try {
+          const parsed = JSON.parse(drill.dataset.drillPath);
+          if (Array.isArray(parsed)) {
+            state.variantBrowsePath = parsed;
+            renderActiveCard();
+            renderLibraryOrExplorer();
+          }
+        } catch (_) {}
+        return;
+      }
       const grp = e.target.closest("[data-toggle-diff]");
       if (grp) {
         const d = parseInt(grp.dataset.toggleDiff, 10);
@@ -1534,7 +1876,7 @@ const TrainerApp = (() => {
         state.expandedFamilyKey = willOpen ? key : null;
         if (willOpen) {
           const curOp = getActiveOpening();
-          const curKey = curOp ? (curOp.groupId || `solo:${curOp.id}`) : null;
+          const curKey = curOp ? getRootKey(curOp) : null;
           if (curKey !== key && fam.dataset.primaryOp) {
             loadOpening(fam.dataset.primaryOp, state.mode === "explore" ? "train" : state.mode);
             return;
@@ -1546,7 +1888,7 @@ const TrainerApp = (() => {
       const item = e.target.closest("[data-pick-op]");
       if (item) {
         const op = OpeningBook.getById(item.dataset.pickOp);
-        if (op && op.groupId) state.expandedFamilyKey = op.groupId;
+        if (op) state.expandedFamilyKey = getRootKey(op);
         loadOpening(item.dataset.pickOp, state.mode === "explore" ? "train" : state.mode);
       }
     });
