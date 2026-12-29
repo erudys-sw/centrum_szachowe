@@ -2247,4 +2247,12 @@ button.vc-crumb:hover {
   #trainerView .repertoire-list {
     min-height: 130px;
   }
+.vp-diff-dots {
+  gap: 2px;
+  margin-left: 1px;
+}
+.vp-diff-dots .exp-diff-dot {
+  width: 6px;
+  height: 6px;
+}
 }
