@@ -87,6 +87,7 @@ const TrainerApp = (() => {
     activeCat: "Wszystkie",
     collapsedDiffs: new Set(),
     groupVariants: true,
+    nextOrderMode: saved.nextOrderMode === "family" ? "family" : "wide", // "wide" | "family"
     expandedFamilyKey: null,
     expandedExploreFamily: null,
     variantBrowsePath: [],
@@ -105,7 +106,8 @@ const TrainerApp = (() => {
         favorites: Array.from(state.favorites),
         streak: state.streak,
         bestStreak: state.bestStreak,
-        lastMasteredId: state.lastMasteredId
+        lastMasteredId: state.lastMasteredId,
+        nextOrderMode: state.nextOrderMode
       }));
     } catch (_) {}
     if (typeof AppRouter !== "undefined" && AppRouter.refreshDashboards) {
@@ -918,24 +920,52 @@ function renderBreadcrumbSelectorHtml(tree, browsePath, activeId, compact = fals
     });
   }
 
-  function getOrderedOpenings(sourceList) {
-    if (!state.groupVariants) {
-      return [1, 2, 3].flatMap(d => sourceList.filter(o => (o.diff || 1) === d));
-    }
-    const famMap = new Map();
-    const families = [];
-    for (const op of sourceList) {
-      const key = getRootKey(op);
-      if (!famMap.has(key)) {
-        const arr = [];
-        famMap.set(key, arr);
-        families.push(arr);
+function getOrderedOpenings(sourceList) {
+    if (state.nextOrderMode === "family") {
+      const famMap = new Map();
+      const families = [];
+      for (const op of sourceList) {
+        const key = getRootKey(op);
+        if (!famMap.has(key)) {
+          const arr = [];
+          famMap.set(key, arr);
+          families.push(arr);
+        }
+        famMap.get(key).push(op);
       }
-      famMap.get(key).push(op);
+      families.forEach(arr => arr.sort((a, b) => (a.diff || 1) - (b.diff || 1)));
+      sortFamiliesByDiff(families);
+      return families.flat();
     }
-    families.forEach(arr => arr.sort((a, b) => (a.diff || 1) - (b.diff || 1)));
-    sortFamiliesByDiff(families);
-    return families.flat();
+
+    const result = [];
+    for (const d of [1, 2, 3]) {
+      const bucket = sourceList.filter(o => (o.diff || 1) === d);
+      if (!bucket.length) continue;
+
+      const famMap = new Map();
+      const families = [];
+      for (const op of bucket) {
+        const key = getRootKey(op);
+        if (!famMap.has(key)) {
+          const arr = [];
+          famMap.set(key, arr);
+          families.push(arr);
+        }
+        famMap.get(key).push(op);
+      }
+
+      let maxLen = 0;
+      for (const arr of families) {
+        if (arr.length > maxLen) maxLen = arr.length;
+      }
+      for (let r = 0; r < maxLen; r++) {
+        for (const arr of families) {
+          if (r < arr.length) result.push(arr[r]);
+        }
+      }
+    }
+    return result;
   }
 
   function pickNextOpening() {
@@ -960,13 +990,17 @@ function renderBreadcrumbSelectorHtml(tree, browsePath, activeId, compact = fals
     }
 
     if (!nextOp) return;
-    state.expandedFamilyKey = getRootKey(nextOp);
+    const rootKey = getRootKey(nextOp);
+    state.expandedFamilyKey = rootKey;
     loadOpening(nextOp.id, state.mode === "explore" ? "train" : state.mode, true);
     const escId = typeof CSS !== "undefined" && CSS.escape ? CSS.escape(nextOp.id) : nextOp.id.replace(/"/g, '\\"');
-    const activeBtn = el("tr-repertoireList")?.querySelector(`[data-pick-op="${escId}"]`);
-    if (activeBtn) activeBtn.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    const escKey = typeof CSS !== "undefined" && CSS.escape ? CSS.escape(rootKey) : rootKey.replace(/"/g, '\\"');
+    const repList = el("tr-repertoireList");
+    const targetBtn = repList?.querySelector(`[data-pick-op="${escId}"]`)
+      || repList?.querySelector(`[data-toggle-family="${escKey}"]`);
+    if (targetBtn) targetBtn.scrollIntoView({ block: "nearest", behavior: "smooth" });
   }
-
+  
   function pickRandomOpening() {
     const list = getFilteredOpenings();
     const pool = list.length > 0 ? list : OpeningBook.getAll();
@@ -1391,6 +1425,19 @@ function renderBreadcrumbSelectorHtml(tree, browsePath, activeId, compact = fals
   }
 
   function renderLibraryOrExplorer() {
+    function updateNextOrderBtn() {
+    const btn = el("tr-btnNextOrder");
+    if (!btn) return;
+    const isFamily = state.nextOrderMode === "family";
+    btn.style.display = state.mode === "explore" ? "none" : "";
+    btn.className = isFamily ? "btn btn-toggle-blue active" : "btn btn-toggle active";
+    btn.textContent = isFamily ? "🎯 Rodzina" : "🔀 Szeroko";
+    btn.title = isFamily
+      ? "Następne otwarcie: wszystkie warianty bieżącej rodziny po kolei. Kliknij, aby przełączyć na tryb szeroki."
+      : "Następne otwarcie: przeplata różne rodziny poziomami trudności. Kliknij, aby przełączyć na warianty jednej rodziny.";
+  }
+
+  function renderLibraryOrExplorer() {
     const libView = el("tr-libraryView");
     const expView = el("tr-explorerView");
     if (!libView || !expView) return;
@@ -1399,6 +1446,7 @@ function renderBreadcrumbSelectorHtml(tree, browsePath, activeId, compact = fals
       el("tr-libraryTitle").textContent = "🧭 Odkrywacz teorii ECO";
       libView.style.display = "none";
       expView.style.display = "flex";
+      updateNextOrderBtn();
       renderExplorer();
       return;
     }
@@ -1410,6 +1458,8 @@ function renderBreadcrumbSelectorHtml(tree, browsePath, activeId, compact = fals
       ? `Repertuar (${totalAll} ${totalWord})`
       : `Repertuar (${filtered.length} / ${totalAll} ${totalWord})`;
     el("tr-btnToggleGroup").classList.toggle("active", state.groupVariants);
+    el("tr-btnToggleGroup").textContent = state.groupVariants ? "📁 Główne" : "📋 Wszystkie";
+    updateNextOrderBtn();
     el("tr-btnToggleGroup").textContent = state.groupVariants ? "📁 Główne" : "📋 Wszystkie";
 
     libView.style.display = "flex";
@@ -1952,6 +2002,16 @@ function renderBreadcrumbSelectorHtml(tree, browsePath, activeId, compact = fals
     });
 
     el("tr-btnRandomQuiz")?.addEventListener("click", pickRandomOpening);
+    el("tr-btnNextOrder")?.addEventListener("click", () => {
+      state.nextOrderMode = state.nextOrderMode === "family" ? "wide" : "family";
+      persist();
+      updateNextOrderBtn();
+      SharedUtils.showToast(
+        state.nextOrderMode === "family"
+          ? "Następne otwarcie: wszystkie warianty jednej rodziny"
+          : "Następne otwarcie: szeroko (różne rodziny poziomami)"
+      );
+    });
 
     // Anulowanie promocji kliknięciem tła
     const promoOverlay = el("tr-promoOverlay");
@@ -2008,8 +2068,8 @@ function renderBreadcrumbSelectorHtml(tree, browsePath, activeId, compact = fals
   }
 
   function getNextRecommendedOpening() {
-    const all = OpeningBook.getAll();
-    if (all.length === 0) return null;
+    const ordered = getOrderedOpenings(OpeningBook.getAll());
+    if (ordered.length === 0) return null;
 
     let lastOp = state.lastMasteredId ? OpeningBook.getById(state.lastMasteredId) : null;
     if (!lastOp) {
@@ -2020,43 +2080,42 @@ function renderBreadcrumbSelectorHtml(tree, browsePath, activeId, compact = fals
     }
 
     if (!lastOp) {
-      return { lastOp: null, nextOp: all[0], reason: "first", allDone: false };
+      return { lastOp: null, nextOp: ordered[0], reason: "first", allDone: false };
     }
 
-    // 1. Najpierw sprawdź kolejne nieopanowane warianty tego samego otwarcia (groupId)
-    if (lastOp.groupId) {
-      const groupVariants = OpeningBook.getGroupVariants(lastOp.groupId);
-      const idxInGroup = groupVariants.findIndex(v => v.id === lastOp.id);
-      if (idxInGroup >= 0 && groupVariants.length > 1) {
-        for (let k = idxInGroup + 1; k < groupVariants.length; k++) {
-          if (!state.mastered[groupVariants[k].id]) {
-            return { lastOp, nextOp: groupVariants[k], reason: "next-variant", allDone: false };
-          }
-        }
-        for (let k = 0; k < idxInGroup; k++) {
-          if (!state.mastered[groupVariants[k].id]) {
-            return { lastOp, nextOp: groupVariants[k], reason: "next-variant", allDone: false };
-          }
+    const lastRoot = getRootKey(lastOp);
+    const idx = ordered.findIndex(o => o.id === lastOp.id);
+    const startIdx = idx >= 0 ? idx + 1 : 0;
+
+    if (state.nextOrderMode === "family") {
+      for (let step = 0; step < ordered.length; step++) {
+        const cand = ordered[(startIdx + step) % ordered.length];
+        if (!state.mastered[cand.id] && getRootKey(cand) === lastRoot) {
+          return { lastOp, nextOp: cand, reason: "next-variant", allDone: false };
         }
       }
-    }
-
-    // 2. Jeśli brak nieopanowanych wariantów w tym otwarciu -> kolejne nieopanowane otwarcie z listy
-    const idxAll = all.findIndex(o => o.id === lastOp.id);
-    const startIdx = idxAll >= 0 ? idxAll + 1 : 0;
-    for (let k = startIdx; k < all.length; k++) {
-      if (!state.mastered[all[k].id]) {
-        return { lastOp, nextOp: all[k], reason: "next-opening", allDone: false };
+      for (let step = 0; step < ordered.length; step++) {
+        const cand = ordered[(startIdx + step) % ordered.length];
+        if (!state.mastered[cand.id]) {
+          return { lastOp, nextOp: cand, reason: "next-opening", allDone: false };
+        }
+      }
+    } else {
+      for (let step = 0; step < ordered.length; step++) {
+        const cand = ordered[(startIdx + step) % ordered.length];
+        if (!state.mastered[cand.id] && getRootKey(cand) !== lastRoot) {
+          return { lastOp, nextOp: cand, reason: "next-opening", allDone: false };
+        }
+      }
+      for (let step = 0; step < ordered.length; step++) {
+        const cand = ordered[(startIdx + step) % ordered.length];
+        if (!state.mastered[cand.id]) {
+          return { lastOp, nextOp: cand, reason: "next-variant", allDone: false };
+        }
       }
     }
-    for (let k = 0; k < Math.max(0, idxAll); k++) {
-      if (!state.mastered[all[k].id]) {
-        return { lastOp, nextOp: all[k], reason: "next-opening", allDone: false };
-      }
-    }
 
-    // 3. Wszystkie linie z bazy zostały już opanowane — zaproponuj powtórkę kolejnej z listy
-    const nextWrap = all[(Math.max(0, idxAll) + 1) % all.length];
+    const nextWrap = ordered[startIdx % ordered.length];
     return { lastOp, nextOp: nextWrap, reason: "all-mastered", allDone: true };
   }
 
