@@ -2091,4 +2091,61 @@ html, body {
   .phase-grid { grid-template-columns: 1fr; }
   .stats-kpi-grid { grid-template-columns: 1fr; }
   .stats-game-row { grid-template-columns: 1fr; }
+   /* Poprawka układu Trenera: limit wysokości wariantów i przewijany repertuar */
+#trainerView .right-column {
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+#trainerView #tr-activeOpeningPanel {
+  flex-shrink: 0;
+}
+
+#trainerView #tr-variantSelectorWrap {
+  max-height: 112px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding-right: 4px;
+}
+
+#trainerView .library-panel {
+  flex: 1 0 320px;
+  min-height: 320px;
+}
+
+#trainerView #tr-repertoireList {
+  min-height: 180px;
+  max-height: 380px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+   /* Poprawka układu Trenera: limit wysokości wariantów i przewijany repertuar */
+#trainerView .right-column {
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+#trainerView #tr-activeOpeningPanel {
+  flex-shrink: 0;
+}
+
+#trainerView #tr-variantSelectorWrap {
+  max-height: 112px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding-right: 4px;
+}
+
+#trainerView .library-panel {
+  flex: 1 0 320px;
+  min-height: 320px;
+}
+
+#trainerView #tr-repertoireList {
+  min-height: 180px;
+  max-height: 380px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
