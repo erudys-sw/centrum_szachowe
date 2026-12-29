@@ -1,0 +1,754 @@
+<!DOCTYPE html>
+<!-- Centrum Szachowe v3.2.3 -->
+<html lang="pl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Centrum Szachowe – Analiza Partii i Trener Otwarć</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+
+  <!-- =================================================================== -->
+  <!-- WIDOK 1: STRONA GŁÓWNA (WYBÓR POMIĘDZY ANALIZĄ A TRENEREM)          -->
+  <!-- =================================================================== -->
+  <div id="homeView" class="app-view active">
+    <div class="home-container">
+      <header class="home-hero">
+        <div class="home-emblem" aria-hidden="true">
+          <svg width="38" height="38" viewBox="0 0 45 45">
+            <g fill="none" fill-rule="evenodd" stroke="#f0f0ee" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M22.5 11.63V6M20 8h5" stroke="#96bc4b" stroke-width="2.1"/>
+              <path d="M22.5 25s4.5-7.5 3-10.5c0 0-1-2.5-3-2.5s-3 2.5-3 2.5c-1.5 3 3 10.5 3 10.5" fill="#ebecd0" stroke="#161512" stroke-width="1.4"/>
+              <path d="M11.5 37c5.5 3.5 15.5 3.5 21 0v-7s9-4.5 6-10.5c-4-6.5-13.5-3.5-16 4V27v-3.5c-3.5-7.5-13-10.5-16-4-3 6 5 10 5 10V37z" fill="#ebecd0" stroke="#161512" stroke-width="1.4"/>
+              <path d="M11.5 30c5.5-3 15.5-3 21 0m-21 3.5c5.5-3 15.5-3 21 0m-21 3.5c5.5-3 15.5-3 21 0" stroke="#262421"/>
+            </g>
+          </svg>
+        </div>
+        <span class="home-eyebrow">♟️ Centrum Szachowe</span>
+        <h1 class="home-title">Analizuj partie. Opanuj debiuty.</h1>
+        <p class="home-subtitle">
+          Jedno miejsce łączące przegląd partii w stylu Game Review z silnikiem Alpha-Beta/PVS oraz interaktywnym trenerem otwarć ze wspólną bazą teorii ECO.
+        </p>
+      </header>
+
+      <div class="home-cards-grid">
+        <!-- Karta: Analiza Partii -->
+        <article class="hub-card hub-card-analysis">
+          <div class="hub-card-head">
+            <div class="hub-icon-box" aria-hidden="true">
+              <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M3 3v18h18"/>
+                <path d="M18 9l-5 5-2-2-4 4"/>
+              </svg>
+            </div>
+            <span class="hub-badge">Silnik Alpha-Beta</span>
+          </div>
+
+          <div>
+            <h2 class="hub-card-title">🔍 Analiza Partii</h2>
+            <p class="hub-card-desc">
+              Wklej zapis PGN z Chess.com lub Lichess i zobacz ocenę każdego ruchu, dokładność w procentach, estymację rankingu Elo oraz interaktywny Tryb Treningu Partii ruch po ruchu. Kliknij wykryte otwarcie, aby od razu ćwiczyć je w Trenerze.
+            </p>
+          </div>
+
+          <div class="hub-features">
+            <span class="hub-feat">📥 Import PGN</span>
+            <span class="hub-feat">⚡ PVS / Quiescence</span>
+            <span class="hub-feat">📚 Klikalne otwarcia</span>
+            <span class="hub-feat">🎯 Trening partii</span>
+          </div>
+
+          <div class="hub-status-box">
+            <div class="hub-status-row">
+              <span>Ostatnia partia</span>
+              <span id="homeAnalysisStatus" class="hub-status-val">Brak wczytanej partii</span>
+            </div>
+            <div class="hub-status-row" style="font-size:11.5px;">
+              <span id="homeAnalysisSub">Wklej PGN lub sprawdź przykładową partię</span>
+              <span id="homeAnalysisAcc" style="font-family:var(--mono); color:var(--accent); font-weight:800;"></span>
+            </div>
+          </div>
+
+          <div class="hub-actions">
+            <button id="homeGoAnalysis" class="btn btn-primary hub-cta-main">Otwórz Analizę →</button>
+            <button id="homeQuickImport" class="btn hub-cta-sub" title="Otwórz Analizę od razu w oknie importu PGN">📥 Wklej PGN</button>
+          </div>
+        </article>
+
+        <!-- Karta: Trener Otwarć -->
+        <article class="hub-card hub-card-trainer">
+          <div class="hub-card-head">
+            <div class="hub-icon-box" aria-hidden="true">
+              <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/>
+                <path d="M4 4.5A2.5 2.5 0 0 1 6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15z"/>
+              </svg>
+            </div>
+            <span id="homeTrainerBadge" class="hub-badge">Repertuar ECO</span>
+          </div>
+
+          <div>
+            <h2 class="hub-card-title">♟️ Trener Otwarć</h2>
+            <p class="hub-card-desc">
+              Ćwicz klasyczne debiuty, ostre warianty i śmiertelne pułapki z pamięci. Ucz się krok po kroku i badaj kontynuacje w interaktywnym Odkrywaczu.
+            </p>
+          </div>
+
+          <div class="hub-features">
+            <span class="hub-feat">🎯 Trening z pamięci</span>
+            <span class="hub-feat">📖 Tryb Nauki</span>
+            <span class="hub-feat">🧭 Odkrywacz</span>
+            <span class="hub-feat">📚 Baza ECO</span>
+          </div>
+
+          <div class="hub-status-box">
+            <div class="hub-status-row">
+              <span>Postęp repertuaru</span>
+              <span id="homeTrainerProgressText" class="hub-status-val" style="color:#8bf2ec;">0 / 0 linii</span>
+            </div>
+            <div class="hub-progress-track">
+              <div id="homeTrainerProgressFill" class="hub-progress-fill" style="width:0%;"></div>
+            </div>
+            <div class="hub-status-row" style="font-size:11.5px;">
+              <span>Seria bez błędu: <strong id="homeTrainerStreak" style="color:var(--warn);">🔥 0</strong></span>
+              <span id="homeTrainerCount" style="font-family:var(--mono);"></span>
+            </div>
+          </div>
+
+          <div class="hub-actions">
+            <button id="homeGoTrainer" class="btn btn-teal hub-cta-main">Otwórz Trenera →</button>
+            <button id="homeQuickRandom" class="btn hub-cta-sub" title="Wylosuj dowolne otwarcie do natychmiastowego ćwiczenia">🎲 Losuj linię</button>
+          </div>
+        </article>
+        <!-- Karta: Statystyki -->
+        <article class="hub-card hub-card-stats">
+          <div class="hub-card-head">
+            <div class="hub-icon-box" aria-hidden="true">
+              <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                <line x1="18" y1="20" x2="18" y2="10"/>
+                <line x1="12" y1="20" x2="12" y2="4"/>
+                <line x1="6" y1="20" x2="6" y2="14"/>
+              </svg>
+            </div>
+            <span id="homeStatsBadge" class="hub-badge">0 partii</span>
+          </div>
+
+          <div>
+            <h2 class="hub-card-title">📊 Statystyki</h2>
+            <p class="hub-card-desc">
+              Śledź średnie szacowane Elo, historię wgranych partii z wczytywaniem jednym kliknięciem, poprawione błędy, serię bezbłędnych debiutów oraz następny wariant do opanowania.
+            </p>
+          </div>
+
+          <div class="hub-features">
+            <span class="hub-feat">📈 Średnie Elo</span>
+            <span class="hub-feat">🛠️ Poprawione błędy</span>
+            <span class="hub-feat">🔥 Seria otwarć</span>
+            <span class="hub-feat">⚡ Wczytaj 1 kliknięciem</span>
+          </div>
+
+          <div class="hub-status-box">
+            <div class="hub-status-row">
+              <span>Średnie Estimated Elo</span>
+              <span id="homeStatsAvgElo" class="hub-status-val" style="color:#a8d2ff;">—</span>
+            </div>
+            <div class="hub-status-row" style="font-size:11.5px;">
+              <span>Poprawione błędy: <strong id="homeStatsFixed" style="color:var(--accent);">0</strong></span>
+              <span id="homeStatsStreak" style="font-family:var(--mono); color:var(--warn); font-weight:800;">🔥 0</span>
+            </div>
+          </div>
+
+          <div class="hub-actions">
+            <button id="homeGoStats" class="btn btn-engine hub-cta-main">Otwórz Statystyki →</button>
+          </div>
+        </article>
+      </div>
+
+      <footer class="home-footer-strip">
+        <span>📚 Wspólna baza debiutów ECO — kliknij otwarcie w analizie, aby przejść do Trenera z tym ustawieniem</span>
+        <span>💾 Automatyczny zapis postępów lokalnie</span>
+        <span>⌨️ Pełna obsługa klawiatury i dotyku</span>
+      </footer>
+    </div>
+  </div>
+
+  <!-- =================================================================== -->
+  <!-- WIDOK 2: ANALIZA PARTII SZACHOWEJ (#analysisView)                   -->
+  <!-- =================================================================== -->
+  <div id="analysisView" class="app-view mode-screen">
+    <nav class="top-hub-bar" aria-label="Nawigacja główna">
+      <div class="top-hub-inner">
+        <div class="top-hub-left">
+          <button class="btn js-go-home" style="min-height:30px; padding:4px 10px;" title="Wróć do strony głównej">⌂ Menu</button>
+          <span class="hub-brand-text">Centrum Szachowe</span>
+        </div>
+        <div class="hub-mode-switcher">
+          <button class="hub-switch-btn active-an js-go-analysis" aria-current="page">🔍 Analiza Partii</button>
+          <button class="hub-switch-btn js-go-trainer">♟️ Trener Otwarć</button>
+          <button class="hub-switch-btn js-go-stats">📊 Statystyki</button>
+        </div>
+      </div>
+    </nav>
+
+    <div class="app-shell">
+      <main class="left-column">
+        <div class="board-stage">
+          <div class="player-bar">
+            <div class="player-info">
+              <div id="an-topAvatar" class="player-avatar avatar-black">C</div>
+              <span id="an-topName" class="player-name">Czarne</span>
+              <span id="an-topDiff" class="mat-diff" style="display:none;"></span>
+            </div>
+            <div id="an-topCaptured" class="captured-row"></div>
+          </div>
+
+          <div class="board-and-eval">
+            <div class="eval-bar" title="Ocena pozycji z perspektywy Białych">
+              <div id="an-evalBlack" class="eval-fill eval-fill-black" style="height: 48%;"></div>
+              <div id="an-evalWhite" class="eval-fill eval-fill-white" style="height: 52%;"></div>
+              <span id="an-evalLabel" class="eval-text" style="bottom: 4px; color: #161512;">+0.3</span>
+            </div>
+
+            <div id="an-boardWrapper" class="board-wrapper">
+              <div id="an-chessboard" class="chessboard"></div>
+              <svg id="an-arrowLayer" class="arrow-layer" viewBox="0 0 800 800"></svg>
+              <div id="an-promoOverlay" class="promo-overlay">
+                <div class="promo-box">
+                  <div style="font-size:13px; font-weight:800;">Wybierz figurę promocji</div>
+                  <div id="an-promoChoices" class="promo-choices"></div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="player-bar">
+            <div class="player-info">
+              <div id="an-bottomAvatar" class="player-avatar avatar-white">B</div>
+              <span id="an-bottomName" class="player-name">Białe</span>
+              <span id="an-bottomDiff" class="mat-diff" style="display:none;"></span>
+            </div>
+            <div id="an-bottomCaptured" class="captured-row"></div>
+          </div>
+
+          <div class="controls-bar">
+            <div class="nav-group">
+              <button id="an-btnStart" class="btn nav-btn" title="Początek (Home)">|&lt;&lt;</button>
+              <button id="an-btnPrev" class="btn nav-btn" title="Poprzedni ruch (←)">&lt;</button>
+              <button id="an-btnPlay" class="btn btn-primary nav-btn" title="Autoplay (Spacja)">▶</button>
+              <button id="an-btnNext" class="btn nav-btn" title="Następny ruch (→)">&gt;</button>
+              <button id="an-btnEnd" class="btn nav-btn" title="Koniec (End)">&gt;&gt;|</button>
+            </div>
+            <div class="tool-group">
+              <button id="an-btnFlip" class="btn" title="Obróć szachownicę">Obróć</button>
+              <button id="an-btnArrow" class="btn btn-toggle active" title="Pokaż/ukryj strzałkę analizy">Strzałka</button>
+              <button id="an-btnSound" class="btn btn-toggle active" title="Włącz/wyłącz dźwięk">Dźwięk</button>
+              <button id="an-btnCopyPgn" class="btn" title="Kopiuj zapis PGN" disabled>Kopiuj PGN</button>
+            </div>
+          </div>
+        </div>
+      </main>
+
+      <aside class="right-column">
+        <section class="panel">
+          <div class="panel-header">
+            <span id="an-gameTitleHeader" style="min-width:0; flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">Analiza partii • <span style="color:var(--text-muted); font-weight:600;">Pozycja startowa</span></span>
+            <div style="display:flex; align-items:center; gap:5px; flex-shrink:0;">
+              <span id="an-headerSideLegend" style="font-size:11px; color:var(--text-muted); display:none;">B / C</span>
+              <button id="an-btnResetGame" class="btn" style="display:none; min-height:27px; padding:3px 8px; font-size:11px;" title="Wyczyść partię i wróć do pozycji startowej">Wyczyść</button>
+              <button id="an-btnOpenImport" class="btn btn-import" title="Wklej własną partię PGN lub listę ruchów">📥 Wklej PGN</button>
+            </div>
+          </div>
+          <div id="an-accuracyStrip" class="accuracy-grid" style="display:none;"></div>
+          <!-- Klikalny pasek wykrytego otwarcia -> otwiera Trenera Otwarć z tym ustawieniem -->
+          <div id="an-detectedOpeningBar" class="detected-opening-bar"></div>
+          <div id="an-summaryStrip" class="summary-strip"></div>
+          <div id="an-reportBar" class="report-bar" style="display:none;">
+            <button id="an-btnStartDrill" class="btn btn-report" title="Przećwicz i popraw po kolei wszystkie ruchy z wczytanej partii">
+              <span>🎯 Tryb treningu partii</span>
+              <span id="an-drillBtnSub" class="btn-report-sub">Popraw ruch po ruchu</span>
+            </button>
+          </div>
+        </section>
+
+        <section id="an-drillPanel" class="panel drill-panel">
+          <div class="panel-header">
+            <span>🎯 Trening partii (ruch po ruchu)</span>
+            <button id="an-btnExitDrill" class="btn btn-back-main" style="min-height:26px; padding:3px 9px; font-size:11px;">↩ Wróć do analizy</button>
+          </div>
+          <div class="drill-body">
+            <div class="drill-config-row">
+              <span>Strona:</span>
+              <div class="side-pills" id="an-drillSidePills">
+                <button type="button" class="side-pill active" data-drill-side="0">Białe</button>
+                <button type="button" class="side-pill" data-drill-side="1">Czarne</button>
+                <button type="button" class="side-pill" data-drill-side="both">Obie</button>
+              </div>
+              <div class="side-pills" id="an-drillScopePills">
+                <button type="button" class="side-pill" data-drill-scope="all">Wszystkie ruchy</button>
+                <button type="button" class="side-pill active" data-drill-scope="errors">Tylko błędy</button>
+              </div>
+            </div>
+
+            <div class="drill-stats-grid">
+              <div class="stat-box">
+                <span class="stat-label">Postęp</span>
+                <span id="an-drillStatPos" class="stat-val">0 / 0</span>
+              </div>
+              <div class="stat-box">
+                <span class="stat-label">Bez błędu</span>
+                <span id="an-drillStatClean" class="stat-val" style="color:var(--accent);">0</span>
+              </div>
+              <div class="stat-box">
+                <span class="stat-label">Poprawione błędy</span>
+                <span id="an-drillStatFixed" class="stat-val" style="color:var(--variant);">0</span>
+              </div>
+            </div>
+
+            <div class="progress-track">
+              <div id="an-drillProgressFill" class="progress-fill" style="width:0%;"></div>
+            </div>
+
+            <div id="an-drillContext" class="drill-move-context"></div>
+
+            <div id="an-drillFeedbackBox" class="feedback-box">
+              <div id="an-drillFeedbackText" class="feedback-text">Wykonaj ruch na szachownicy.</div>
+              <div id="an-drillFeedbackActions" class="feedback-actions"></div>
+            </div>
+
+            <div id="an-drillVariantBox" class="drill-variant-box">
+              <div class="drill-variant-head">
+                <span class="variant-tag">WARIANT PO POPRAWIE</span>
+                <div style="display:flex; align-items:center; gap:6px;">
+                  <button type="button" id="an-drillVarSwitch" class="btn" style="display:none; min-height:24px; padding:2px 7px; font-size:10.5px;">★ Linia #1</button>
+                  <span id="an-drillVarMeta" class="drill-var-meta">Krok 0/0</span>
+                </div>
+              </div>
+              <div id="an-drillVarTitle" class="drill-var-title"></div>
+              <div id="an-drillVarMoves" class="drill-var-moves"></div>
+              <div class="drill-var-controls">
+                <button type="button" id="an-drillVarStart" class="btn nav-btn" title="Pozycja przed ruchem">|&lt;&lt;</button>
+                <button type="button" id="an-drillVarPrev" class="btn nav-btn" title="Poprzedni ruch wariantu">&lt;</button>
+                <button type="button" id="an-drillVarNext" class="btn btn-teal nav-btn" title="Następny ruch wariantu">&gt;</button>
+                <button type="button" id="an-drillVarEnd" class="btn nav-btn" title="Koniec wariantu">&gt;&gt;|</button>
+                <button type="button" id="an-drillVarDeepen" class="btn btn-engine" style="min-height:30px; padding:4px 9px; font-size:11px;" title="Pogłęb wariant silnikiem (głęb. 4)">⚡ Pogłęb</button>
+              </div>
+            </div>
+
+            <div style="display:flex; gap:6px; flex-wrap:wrap;">
+              <button type="button" id="an-drillHint" class="btn btn-warn" style="flex:1;">💡 Podpowiedź</button>
+              <button type="button" id="an-drillReveal" class="btn" style="flex:1;">👁️ Pokaż rozwiązanie</button>
+            </div>
+
+            <div id="an-drillSummaryWrap" style="display:none;"></div>
+
+            <div style="font-size:11px; font-weight:800; text-transform:uppercase; letter-spacing:0.4px; color:var(--text-muted);">
+              Kolejka ruchów do przećwiczenia (kliknij, aby przeskoczyć)
+            </div>
+            <div id="an-drillQueueStrip" class="drill-queue-strip"></div>
+          </div>
+        </section>
+
+        <section class="panel js-an-review-panel">
+          <div id="an-commentCard" class="comment-card">
+            <div class="comment-header">
+              <div class="comment-title">
+                <span id="an-commentMoveName">Pozycja startowa</span>
+                <span id="an-commentCatPill" class="cat-pill" style="display:none;"></span>
+              </div>
+              <span id="an-commentEvalPill" class="eval-pill">+0.3</span>
+            </div>
+            <p id="an-commentText" class="comment-text">
+              Plansza jest gotowa w pozycji wyjściowej. Wklej zapis PGN lub listę ruchów, aby przeanalizować partię ruch po ruchu.
+            </p>
+            <div id="an-commentActions" class="comment-actions"></div>
+          </div>
+        </section>
+
+        <section class="panel js-an-review-panel">
+          <div class="panel-header">
+            <span>⚡ Silnik na żywo (Alpha-Beta / PVS)</span>
+            <span id="an-engineStatus" style="font-size:11px; color:var(--text-muted);">Gotowy</span>
+          </div>
+          <div class="engine-body">
+            <div class="engine-controls">
+              <select id="an-engineDepth" class="depth-select" title="Głębokość przeszukiwania">
+                <option value="3">Głęb. 3</option>
+                <option value="4" selected>Głęb. 4</option>
+                <option value="5">Głęb. 5 (max)</option>
+              </select>
+              <button id="an-btnRunEngine" class="btn btn-engine" style="flex:1;">⚡ Analizuj pozycję</button>
+              <button id="an-btnEngineArrow" class="btn btn-toggle-blue" style="display:none;">Strzałka silnika</button>
+            </div>
+            <div id="an-engineOutput" class="engine-output" style="display:none;">
+              <div class="engine-top-row">
+                <span id="an-engineBestMove" class="engine-best">—</span>
+                <span id="an-engineEvalPill" class="eval-pill" style="background:#1e3a5f;color:#d6e9ff;">0.0</span>
+              </div>
+              <div id="an-enginePv" class="engine-pv">PV: —</div>
+              <div id="an-engineStats" class="engine-stats"></div>
+              <div id="an-engineOpeningRow" class="engine-opening-row" style="display:none;"></div>
+            </div>
+          </div>
+        </section>
+
+        <section class="panel js-an-review-panel">
+          <div class="graph-box">
+            <svg id="an-evalGraph" class="eval-graph-svg" viewBox="0 0 400 66" preserveAspectRatio="none"></svg>
+          </div>
+          <div id="an-turningPoints" class="turning-points"></div>
+        </section>
+
+        <section class="panel moves-panel js-an-review-panel">
+          <div class="panel-header">
+            <span id="an-movesPanelTitle">Zapis ruchów (Partia główna)</span>
+            <span id="an-movesCountInfo" style="font-size:11px; color:var(--text-muted);">0 półruchów</span>
+          </div>
+
+          <div id="an-variantBanner" class="variant-banner">
+            <div class="variant-banner-top">
+              <span class="variant-tag">TRYB WARIANTU</span>
+              <div style="display:flex; gap:5px; align-items:center; flex-wrap:wrap;">
+                <button id="an-btnDeepenVariant" class="btn btn-engine" style="padding:3px 9px; min-height:26px; font-size:11.5px;">⚡ Pogłęb wariant (głęb. 5)</button>
+                <button id="an-btnExitVariant" class="btn btn-back-main" style="padding:3px 9px; min-height:26px; font-size:11.5px;">↩ Wróć do partii głównej</button>
+              </div>
+            </div>
+            <div id="an-variantBannerTitle" style="font-size:13px; font-weight:800; color:#fff; font-family:var(--mono);"></div>
+            <div id="an-variantBannerNote" class="variant-note"></div>
+          </div>
+
+          <div id="an-moveList" class="move-list-container"></div>
+        </section>
+      </aside>
+    </div>
+  </div>
+
+  <!-- =================================================================== -->
+  <!-- WIDOK 3: TRENER OTWARĆ SZACHOWYCH (#trainerView)                    -->
+  <!-- =================================================================== -->
+  <div id="trainerView" class="app-view mode-screen">
+    <nav class="top-hub-bar" aria-label="Nawigacja główna">
+      <div class="top-hub-inner">
+        <div class="top-hub-left">
+          <button class="btn js-go-home" style="min-height:30px; padding:4px 10px;" title="Wróć do strony głównej">⌂ Menu</button>
+          <span class="hub-brand-text">Centrum Szachowe</span>
+        </div>
+        <div class="hub-mode-switcher">
+          <button class="hub-switch-btn js-go-analysis">🔍 Analiza Partii</button>
+          <button class="hub-switch-btn active-tr js-go-trainer" aria-current="page">♟️ Trener Otwarć</button>
+          <button class="hub-switch-btn js-go-stats">📊 Statystyki</button>
+        </div>
+      </div>
+    </nav>
+
+    <div class="app-shell">
+      <main class="left-column">
+        <div class="board-stage">
+          <div class="player-bar">
+            <div class="player-info">
+              <div id="tr-topAvatar" class="player-avatar avatar-black">C</div>
+              <span id="tr-topName" class="player-name">Trener (Czarne)</span>
+            </div>
+            <span id="tr-topStatus" class="status-pill">Czeka</span>
+          </div>
+
+          <div id="tr-boardWrapper" class="board-wrapper mode-train">
+            <div id="tr-chessboard" class="chessboard"></div>
+            <svg id="tr-arrowLayer" class="arrow-layer" viewBox="0 0 800 800"></svg>
+            <div id="tr-promoOverlay" class="promo-overlay">
+              <div class="promo-box">
+                <div style="font-size:13px; font-weight:800;">Wybierz figurę promocji</div>
+                <div id="tr-promoChoices" class="promo-choices"></div>
+              </div>
+            </div>
+          </div>
+
+          <div class="player-bar">
+            <div class="player-info">
+              <div id="tr-bottomAvatar" class="player-avatar avatar-white">B</div>
+              <span id="tr-bottomName" class="player-name">Ty (Białe)</span>
+            </div>
+            <span id="tr-bottomStatus" class="status-pill turn-you">Twój ruch</span>
+          </div>
+
+          <div id="tr-controlsBar" class="controls-bar"></div>
+        </div>
+      </main>
+
+      <aside class="right-column">
+        <section class="panel">
+          <div class="panel-header">
+            <span>♟️ Trener Otwarć Szachowych</span>
+            <span id="tr-totalCountBadge" style="font-family:var(--mono); font-size:11px; color:var(--accent);">0 linii</span>
+          </div>
+          <div class="stats-strip">
+            <div class="stat-box">
+              <span class="stat-label">Opanowane</span>
+              <span id="tr-statMastered" class="stat-val" style="color:var(--variant);">0 / 0</span>
+            </div>
+            <div class="stat-box">
+              <span class="stat-label">Seria bez błędu</span>
+              <span id="tr-statStreak" class="stat-val" style="color:var(--warn);">🔥 0</span>
+            </div>
+            <div class="stat-box">
+              <span class="stat-label">Błędy w linii</span>
+              <span id="tr-statErrors" class="stat-val">0</span>
+            </div>
+          </div>
+          <div class="mode-tabs" role="tablist">
+            <button id="tr-tabTrain" class="mode-tab active-train" role="tab" title="Trening (kliknij ponownie, aby wrócić do widoku głównego)">🎯 Trening</button>
+            <button id="tr-tabStudy" class="mode-tab" role="tab" title="Nauka (kliknij ponownie, aby wrócić do widoku głównego)">📖 Nauka</button>
+            <button id="tr-tabExplore" class="mode-tab" role="tab" title="Odkrywacz (kliknij ponownie, aby wrócić do pozycji startowej)">🧭 Odkrywacz</button>
+          </div>
+        </section>
+
+        <section id="tr-activeOpeningPanel" class="panel">
+          <div class="active-card">
+            <div class="active-top">
+              <div class="active-title-wrap">
+                <div class="active-badges">
+                  <span id="tr-activeEco" class="eco-badge">C50</span>
+                  <span id="tr-activeCat" class="cat-tag">1. e4 e5</span>
+                  <span id="tr-activeDiff" class="diff-badge diff-1">🟢 Początkujący</span>
+                  <span id="tr-activeMastered" class="mastered-tag" style="display:none;">✓ Opanowany</span>
+                </div>
+                <div id="tr-activeName" class="active-name">Ładowanie...</div>
+              </div>
+              <button id="tr-btnFavActive" class="fav-btn" title="Dodaj/usuń z ulubionych">☆</button>
+            </div>
+
+            <p id="tr-activeDesc" class="active-desc"></p>
+
+            <div id="tr-variantSelectorWrap" class="variant-selector" style="display:none;"></div>
+
+            <div id="tr-sideSwitchRow" class="side-switch-row">
+              <span>Ćwiczysz stroną:</span>
+              <div class="side-pills">
+                <button class="side-pill active" data-side-mode="auto">Domyślna</button>
+                <button class="side-pill" data-side-mode="0">Białe</button>
+                <button class="side-pill" data-side-mode="1">Czarne</button>
+              </div>
+            </div>
+
+            <div class="progress-track">
+              <div id="tr-lineProgressFill" class="progress-fill" style="width:0%;"></div>
+            </div>
+
+            <div id="tr-feedbackBox" class="feedback-box">
+              <div id="tr-feedbackText" class="feedback-text">Wykonaj ruch na szachownicy.</div>
+              <div id="tr-feedbackActions" class="feedback-actions"></div>
+            </div>
+
+            <div id="tr-lineMovesStrip" class="line-moves-strip"></div>
+          </div>
+        </section>
+
+        <section class="panel library-panel">
+          <div class="panel-header">
+            <span id="tr-libraryTitle">Repertuar otwarć</span>
+            <div style="display:flex; gap:5px; align-items:center;">
+              <button id="tr-btnRandomQuiz" class="btn btn-teal" style="min-height:26px; padding:3px 9px; font-size:11px;" title="Wylosuj otwarcie z aktualnego filtra">🎲 Losuj</button>
+            </div>
+          </div>
+
+          <div id="tr-libraryView" style="display:flex; flex-direction:column; flex:1; min-height:0;">
+            <div class="search-row">
+              <input id="tr-searchInput" class="search-input" type="search" placeholder="Szukaj np. Włoska, Sycylijska, Londyn, B90, e4 c5..." />
+              <button id="tr-btnToggleGroup" type="button" class="btn btn-toggle active" style="min-height:30px; padding:4px 8px; font-size:11px;" title="Zwiń warianty pod głównymi debiutami lub pokaż płaską listę">📁 Grupuj</button>
+            </div>
+            <div id="tr-catBar" class="cat-bar"></div>
+            <div id="tr-repertoireList" class="repertoire-list"></div>
+          </div>
+
+          <div id="tr-explorerView" class="explorer-body" style="display:none;"></div>
+        </section>
+      </aside>
+    </div>
+  </div>
+
+
+  <!-- =================================================================== -->
+  <!-- WIDOK 4: STATYSTYKI I HISTORIA PARTII (#statsView)                  -->
+  <!-- =================================================================== -->
+  <div id="statsView" class="app-view mode-screen">
+    <nav class="top-hub-bar" aria-label="Nawigacja główna">
+      <div class="top-hub-inner">
+        <div class="top-hub-left">
+          <button class="btn js-go-home" style="min-height:30px; padding:4px 10px;" title="Wróć do strony głównej">⌂ Menu</button>
+          <span class="hub-brand-text">Centrum Szachowe</span>
+        </div>
+        <div class="hub-mode-switcher">
+          <button class="hub-switch-btn js-go-analysis">🔍 Analiza Partii</button>
+          <button class="hub-switch-btn js-go-trainer">♟️ Trener Otwarć</button>
+          <button class="hub-switch-btn active-st js-go-stats" aria-current="page">📊 Statystyki</button>
+        </div>
+      </div>
+    </nav>
+
+    <div class="stats-shell">
+      <header class="stats-top-header">
+        <div>
+          <h1 class="stats-page-title">📊 Statystyki i Historia Partii</h1>
+          <p class="stats-page-sub">Wszystkie postępy z Analizy Partii oraz Trenera Otwarć zapisywane lokalnie w przeglądarce.</p>
+        </div>
+        <div class="stats-io-actions">
+          <button id="st-btnExportBackup" class="btn" title="Pobierz kopię zapasową statystyk i historii partii (JSON)">⬇ Eksport JSON</button>
+          <button id="st-btnImportBackup" class="btn" title="Wczytaj kopię zapasową z pliku JSON">⬆ Import JSON</button>
+          <input id="st-importFileInput" type="file" accept=".json,application/json" style="display:none;" />
+        </div>
+      </header>
+
+      <!-- Karty KPI -->
+      <section class="stats-kpi-grid" aria-label="Główne statystyki">
+        <div class="kpi-card kpi-elo">
+          <div class="kpi-label"><span>Średnie Estimated Elo</span><span>📈</span></div>
+          <div id="st-kpiAvgElo" class="kpi-value">—</div>
+          <div id="st-kpiEloSub" class="kpi-sub">Przeanalizuj pierwszą partię, aby wyliczyć średni ranking.</div>
+        </div>
+
+        <div class="kpi-card kpi-errors">
+          <div class="kpi-label"><span>Poprawione błędy (łącznie)</span><span>🛠️</span></div>
+          <div id="st-kpiFixedTotal" class="kpi-value" style="color:var(--accent);">0</div>
+          <div id="st-kpiFixedSub" class="kpi-sub">Ze wszystkich wgranych partii (0 błędów)</div>
+          <div class="hub-progress-track" style="margin-top:2px;">
+            <div id="st-kpiFixedBar" class="hub-progress-fill" style="width:0%;"></div>
+          </div>
+        </div>
+
+        <div class="kpi-card kpi-openings">
+          <div class="kpi-label"><span>Opanowane otwarcia</span><span>📚</span></div>
+          <div id="st-kpiMastered" class="kpi-value" style="color:#8bf2ec;">0 / 0</div>
+          <div id="st-kpiMasteredSub" class="kpi-sub">0% repertuaru ECO</div>
+          <div class="hub-progress-track" style="margin-top:2px;">
+            <div id="st-kpiMasteredBar" class="hub-progress-fill" style="width:0%;"></div>
+          </div>
+        </div>
+
+        <div class="kpi-card kpi-streak">
+          <div class="kpi-label"><span>Streak bezbłędnych otwarć</span><span>🔥</span></div>
+          <div id="st-kpiStreak" class="kpi-value" style="color:var(--warn);">🔥 0</div>
+          <div id="st-kpiStreakSub" class="kpi-sub">Najdłuższa seria: 🔥 0</div>
+        </div>
+      </section>
+
+      <!-- Karta: Następny wariant ostatnio opanowanego otwarcia / następne otwarcie -->
+      <section id="st-nextOpeningCard" class="stats-next-card" role="button" tabindex="0" aria-label="Przejdź do następnego wariantu w Trenerze Otwarć">
+        <div class="stats-next-left">
+          <div class="stats-next-kicker">
+            <span id="st-nextBadge" class="stats-next-pill">Następny wariant</span>
+            <span id="st-lastMasteredInfo">Ostatnio opanowane: brak</span>
+          </div>
+          <div class="stats-next-title-row">
+            <span id="st-nextEco" class="eco-badge">C50</span>
+            <span id="st-nextName" class="stats-next-title">Ładowanie...</span>
+            <span id="st-nextCat" class="cat-tag"></span>
+            <span id="st-nextDiff" class="diff-badge diff-1"></span>
+          </div>
+          <div id="st-nextDesc" class="stats-next-desc"></div>
+        </div>
+        <div class="stats-next-cta">
+          <button type="button" id="st-btnJumpNextOpening" class="btn btn-teal" style="min-height:40px; padding:8px 16px; font-weight:800;">🎯 Ćwicz w Trenerze →</button>
+        </div>
+      </section>
+
+      <!-- Lista wgranych partii -->
+      <section class="stats-games-panel">
+        <div class="panel-header">
+          <div style="display:flex; align-items:center; gap:8px;">
+            <span>🗂️ Wgrane partie</span>
+            <span id="st-gamesCountBadge" style="font-family:var(--mono); font-size:11px; color:var(--accent);">0 partii</span>
+          </div>
+          <button id="st-btnNewGame" class="btn btn-import" style="min-height:28px; padding:4px 10px; font-size:11.5px;">📥 Wklej nową partię (PGN)</button>
+        </div>
+        <div id="st-gamesList" class="stats-games-list"></div>
+      </section>
+    </div>
+  </div>
+
+  <!-- =================================================================== -->
+  <!-- MODALE I ELEMENTY GLOBALNE                                          -->
+  <!-- =================================================================== -->
+  <div id="tr-dragGhost" class="drag-ghost"></div>
+  <div id="globalToast" class="toast">Gotowe!</div>
+
+  <!-- Modal: Import PGN (Analiza) -->
+  <div id="an-pgnModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="an-pgnModalTitle">
+    <div class="modal-card">
+      <div class="modal-header">
+        <span id="an-pgnModalTitle">📥 Wklej partię (PGN lub lista ruchów)</span>
+        <button id="an-btnCloseImport" class="btn" style="min-height:28px; padding:3px 9px;" title="Zamknij (Esc)">✕</button>
+      </div>
+      <div class="modal-body">
+        <p class="modal-hint">
+          Wklej pełny zapis <strong>PGN</strong> z Chess.com / Lichess (z nagłówkami i zegarami) albo samą listę ruchów, np. <code>1. e4 e5 2. Nf3 Nc6...</code> (obsługiwana jest też polska notacja <code>Sf3, Gc4</code>).
+        </p>
+        <textarea id="an-pgnInput" class="pgn-textarea" placeholder='Wklej tutaj PGN lub listę ruchów, np.:
+[White "Gracz 1"]
+[Black "Gracz 2"]
+1. e4 e5 2. Nf3 Nc6 3. Bb5 a6 4. Ba4 Nf6 5. O-O Be7 ...'></textarea>
+
+        <div class="side-selector-row">
+          <span style="color:var(--text-muted); font-weight:700; font-size:12px;">Którym graczem grałeś?</span>
+          <div class="side-selector" role="radiogroup" aria-label="Wybierz analizowanego gracza">
+            <button type="button" id="an-btnPickWhite" class="side-opt active" data-side="0">
+              <span class="acc-dot acc-dot-w"></span>
+              <span id="an-pickWhiteLabel">Białe</span>
+            </button>
+            <button type="button" id="an-btnPickBlack" class="side-opt" data-side="1">
+              <span class="acc-dot acc-dot-b"></span>
+              <span id="an-pickBlackLabel">Czarne</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="modal-options">
+          <div class="modal-option-group">
+            <label for="an-importDepth" style="color:var(--text-muted); font-weight:700;">Tryb analizy:</label>
+            <select id="an-importDepth" class="depth-select">
+              <option value="2">Szybka – głęb. 2 (~1–2 s)</option>
+              <option value="3" selected>Dokładna – głęb. 3 (~4–10 s)</option>
+              <option value="4">Bardzo dokładna – głęb. 4 (~10–25 s)</option>
+              <option value="0">Tylko podgląd (bez silnika)</option>
+            </select>
+          </div>
+          <label class="checkbox-label">
+            <input id="an-importFlipBlack" type="checkbox" />
+            Obróć planszę (gram czarnymi)
+          </label>
+        </div>
+
+        <div id="an-importError" class="form-error"></div>
+
+        <div id="an-importProgress" class="import-progress">
+          <div class="progress-top">
+            <span id="an-progressLabel">Analizuję partię...</span>
+            <span id="an-progressPct" style="font-family:var(--mono); color:var(--accent);">0%</span>
+          </div>
+          <div class="progress-track">
+            <div id="an-progressFill" class="progress-fill"></div>
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <div style="display:flex; gap:6px;">
+          <button id="an-btnClearPgn" class="btn">Wyczyść</button>
+          <button id="an-btnLoadSample" class="btn" title="Wklej słynną Partię Operową Paula Morphy'ego">Przykład</button>
+        </div>
+        <div style="display:flex; gap:6px;">
+          <button id="an-btnCancelImport" class="btn">Anuluj</button>
+          <button id="an-btnStartImport" class="btn btn-primary">⚡ Wczytaj i przeanalizuj</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="js/engine.js"></script>
+  <script src="js/openings-db.js"></script>
+  <script src="js/analyzer.js"></script>
+  <script src="js/trainer.js"></script>
+  <script src="js/main.js"></script>
+</body>
+</html>
