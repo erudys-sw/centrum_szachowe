@@ -933,7 +933,7 @@
         btn.disabled = true;
         btn.textContent = "⏳ Liczę głęb. 5...";
         try {
-          const res = await searchPositionAsync(basePos, 5, 2800);
+          const res = await searchPositionAsync(basePos, 14, 2800, { useRawDepth: true });
           if (myReq !== variantReqToken || !state.variant || state.variant.positions[0].hash !== basePos.hash) {
             return;
           }
@@ -986,7 +986,8 @@
           : "Ładuję Stockfisha...";
 
         try {
-          const res = await searchPositionAsync(pos, depth, depth >= 5 ? 3400 : 1800);
+          const liveSpec = getEngineSearchSpec(depth);
+          const res = await searchPositionAsync(pos, liveSpec.depth, depth >= 5 ? 3400 : 1800, { useRawDepth: true });
           if (myReq !== engineReqToken || getCurrentPosition().hash !== startHash) {
             return;
           }
@@ -1094,7 +1095,104 @@
         return { headers, positions, parsedMoves };
       }
 
-      function classifyMove(rec, isBook, isSacrifice, prevMoveCategory = null) {
+      const SAC_VAL = [0, 1, 3, 3, 5, 9, 100]; // [EMPTY, P, N, B, R, Q, K]
+
+      function getEngineSearchSpec(uiDepth) {
+        if (uiDepth <= 0) return { depth: 0, movetime: 150, verifyDepth: 0, verifyTime: 150 };
+        if (uiDepth === 1) return { depth: 6, movetime: 150, verifyDepth: 8, verifyTime: 260 };
+        if (uiDepth === 2) return { depth: 8, movetime: 220, verifyDepth: 10, verifyTime: 360 };
+        if (uiDepth === 3) return { depth: 10, movetime: 380, verifyDepth: 12, verifyTime: 600 };
+        if (uiDepth === 4) return { depth: 12, movetime: 650, verifyDepth: 14, verifyTime: 950 };
+        return { depth: 14, movetime: 1100, verifyDepth: 16, verifyTime: 1600 };
+      }
+
+      // Statyczna analiza wymian (SEE) na legalnych biciach — ignoruje związane figury
+      function seeOnSquare(sim, targetSq, depth = 0) {
+        if (depth >= 8) return 0;
+        const caps = sim.generateLegalMoves(true).filter(m => m.to === targetSq);
+        if (caps.length === 0) return 0;
+
+        let bestCap = null;
+        let bestAttackerVal = Infinity;
+        let bestGain = -1;
+
+        for (let i = 0; i < caps.length; i++) {
+          const m = caps[i];
+          const attackerVal = SAC_VAL[pieceType(sim.board[m.from])];
+          const capPt = m.cap ? pieceType(m.cap) : pieceType(sim.board[m.to]);
+          const promoBonus = m.promo ? (SAC_VAL[m.promo] - SAC_VAL[PAWN]) : 0;
+          const gain = SAC_VAL[capPt] + promoBonus;
+          if (attackerVal < bestAttackerVal || (attackerVal === bestAttackerVal && gain > bestGain)) {
+            bestAttackerVal = attackerVal;
+            bestGain = gain;
+            bestCap = m;
+          }
+        }
+        if (!bestCap) return 0;
+
+        sim.makeMove(bestCap);
+        const reply = seeOnSquare(sim, targetSq, depth + 1);
+        sim.unmakeMove();
+        return Math.max(0, bestGain - reply);
+      }
+
+      function detectMaterialSacrifice(posBefore, move, posAfter) {
+        const movedPc = posBefore.board[move.from];
+        const movedPt = pieceType(movedPc);
+        if (movedPt === KING || movedPt === EMPTY) {
+          return { isSacrifice: false, isDirectSac: false, isIndirectSac: false, netLoss: 0 };
+        }
+
+        const us = pieceColor(movedPc);
+        const them = us ^ 1;
+        const capturedVal = move.cap ? SAC_VAL[pieceType(move.cap)] : 0;
+        const sim = posAfter.clone();
+
+        // 1. Poświęcenie bezpośrednie (również z biciem, np. Nxb5, Bxh7+, Rxd7, Qb8+)
+        let isDirectSac = false;
+        let directNet = 0;
+        if (movedPt >= KNIGHT && movedPt <= QUEEN && sim.isSquareAttacked(move.to, them)) {
+          const directSee = seeOnSquare(sim, move.to);
+          directNet = capturedVal - directSee;
+          if (directSee >= 2 && directNet <= -1) {
+            isDirectSac = true;
+          }
+        }
+
+        // 2. Poświęcenie pośrednie (świadome zostawienie innej figury pod biciem)
+        let isIndirectSac = false;
+        let indirectNet = 0;
+        if (!isDirectSac && !sim.inCheck(sim.turn)) {
+          let maxOtherSee = 0;
+          for (let sq = 0; sq < 64; sq++) {
+            if (sq === move.to) continue;
+            const pc = sim.board[sq];
+            if (!pc || pieceColor(pc) !== us) continue;
+            const pt = pieceType(pc);
+            if (pt < KNIGHT || pt > QUEEN) continue;
+            if (!sim.isSquareAttacked(sq, them)) continue;
+            const s = seeOnSquare(sim, sq);
+            if (s > maxOtherSee) maxOtherSee = s;
+          }
+          indirectNet = capturedVal - maxOtherSee;
+          if (maxOtherSee >= 2 && indirectNet <= -2) {
+            isIndirectSac = true;
+          }
+        }
+
+        return {
+          isSacrifice: isDirectSac || isIndirectSac,
+          isDirectSac,
+          isIndirectSac,
+          netLoss: isDirectSac ? Math.abs(directNet) : (isIndirectSac ? Math.abs(indirectNet) : 0)
+        };
+      }
+
+      function classifyMove(rec, isBook, sacInfo, prevMoveCategory = null) {
+        const sac = (sacInfo && typeof sacInfo === "object")
+          ? sacInfo
+          : { isSacrifice: !!sacInfo, isDirectSac: !!sacInfo, isIndirectSac: false, netLoss: 0 };
+
         const sideSign = rec.side === WHITE ? 1 : -1;
         const evalBeforeSide = rec.evalBefore * sideSign;
         const evalAfterSide = rec.evalAfter * sideSign;
@@ -1104,13 +1202,17 @@
         const wpLoss = Math.max(0, wpBefore - wpAfter);
         rec.wpLoss = wpLoss;
 
+        // Różnica szansy na wygraną między #1 i #2 ruchem silnika (z onlyMoveGap)
+        let onlyMoveWpGap = 0;
+        if (rec.onlyMoveGap > 0) {
+          const secondEvalSide = evalBeforeSide - rec.onlyMoveGap;
+          const wpBestSide = cpToWinProbWhite(evalBeforeSide);
+          const wpSecondSide = cpToWinProbWhite(secondEvalSide);
+          onlyMoveWpGap = Math.max(0, wpBestSide - wpSecondSide);
+        }
+        rec.onlyMoveWpGap = onlyMoveWpGap;
+
         const rawCpLoss = Math.max(0, evalBeforeSide - evalAfterSide);
-        // W pozycjach już bardzo rozstrzygniętych tłumimy czystą stratę cp,
-        // ale podstawienie figury nadal wyraźnie obniża ocenę i dokładność ruchu
-        const dampedCpLoss = Math.abs(evalBeforeSide) > 800
-          ? rawCpLoss * 0.28
-          : (Math.abs(evalBeforeSide) > 450 ? rawCpLoss * 0.55 : rawCpLoss);
-        const effLoss = Math.max(wpLoss, Math.min(45, dampedCpLoss / 18));
 
         const mateBeforeSide = (rec.mateBefore !== null && rec.mateBefore !== undefined && rec.mateBefore !== 0)
           ? rec.mateBefore * sideSign
@@ -1126,73 +1228,92 @@
 
         const playedBest = !!(rec.bestMove && moveKey(rec.bestMove) === moveKey(rec.move));
 
-        // Teoria tylko wtedy, gdy ruch nie wpada w pułapkę ani nie wypuszcza dużej przewagi
+        // Teoria tylko bez wpadnięcia w pułapkę lub wypuszczenia wygranej
         if (isBook && wpLoss < 5 && rawCpLoss < 95 && !mateAfterAgainstMe && !mateBeforeForMe) {
           rec.wpLoss = 0;
           return { category: "book", accuracy: 100, cpLoss: 0 };
         }
 
-        // Surowsza krzywa dokładności ruchu
-        const acc = Math.max(0, Math.min(100, 102.5 * Math.exp(-0.062 * effLoss) - 2.5));
+        // Krzywa dokładności dopasowana do cpToWinProbWhite z engine.js (model Lichess)
+        const acc = Math.max(0, Math.min(100, 103.1668 * Math.exp(-0.04354 * wpLoss) - 3.1669));
 
-        // Dostawienie lub utrzymanie własnego wymuszonego mata
+        // Utrzymanie lub dostawienie własnego wymuszonego mata
         if (mateAfterForMe) {
           rec.wpLoss = 0;
+          const isBrilliantMate = playedBest && sac.isDirectSac && (rec.onlyMoveGap >= 2 || rec.san.includes("+"));
           return {
-            category: (playedBest && isSacrifice && rec.onlyMoveGap >= 80) ? "brilliant" : "best",
+            category: isBrilliantMate ? "brilliant" : "best",
             accuracy: 100,
             cpLoss: 0
           };
         }
 
-        // Wpuszczenie wymuszonego mata przeciwnika -> Gruby błąd (chyba że gracz zagrał #1 obronę silnika)
+        // Wpuszczenie wymuszonego mata przeciwnika (jeśli gracz nie zagrał #1 obrony)
         if (!playedBest && mateAfterAgainstMe && !mateBeforeAgainstMe) {
           return { category: "blunder", accuracy: Math.min(acc, 5), cpLoss: Math.max(rawCpLoss, 600) };
         }
 
         // Przeoczenie własnego wymuszonego mata
         if (!playedBest && mateBeforeForMe && !mateAfterForMe) {
-          if (wpAfter >= 40) {
-            return { category: "miss", accuracy: Math.min(acc, 24), cpLoss: Math.max(rawCpLoss, 300) };
+          if (wpAfter >= 47) {
+            return { category: "miss", accuracy: Math.min(acc, 35), cpLoss: Math.max(rawCpLoss, 300) };
           }
           return { category: "blunder", accuracy: Math.min(acc, 10), cpLoss: Math.max(rawCpLoss, 500) };
         }
 
-        if (playedBest && isSacrifice && wpAfter >= 55 && rec.onlyMoveGap >= 80 && wpLoss <= 1.2) {
-          rec.wpLoss = 0;
-          return { category: "brilliant", accuracy: 100, cpLoss: 0 };
-        }
-        if ((playedBest || wpLoss <= 0.5) && rec.onlyMoveGap >= 165 && wpBefore < 90 && wpAfter >= 42 && wpLoss <= 1.2) {
+        // Genialny (!!): realne poświęcenie materiału, najlepszy lub prawie najlepszy ruch,
+        // bez zbędnych fajerwerków w już rozstrzygniętej pozycji (wpBefore < 92)
+        const minGapForBrilliant = sac.isIndirectSac ? 7.0 : 5.0;
+        if (
+          sac.isSacrifice &&
+          (playedBest || wpLoss <= 2.0) &&
+          wpBefore < 92 &&
+          wpAfter >= 48 &&
+          onlyMoveWpGap >= minGapForBrilliant
+        ) {
           if (playedBest) rec.wpLoss = 0;
-          return { category: "great", accuracy: playedBest ? 100 : Math.max(97, acc), cpLoss: playedBest ? 0 : Math.min(rawCpLoss, 10) };
+          return { category: "brilliant", accuracy: playedBest ? 100 : Math.max(94, acc), cpLoss: playedBest ? 0 : rawCpLoss };
         }
-        if (playedBest || (wpLoss <= 0.6 && dampedCpLoss <= 18)) {
+
+        // Świetny (!): jedyny wyraźnie dobry ruch w kluczowym momencie
+        if (
+          (playedBest || wpLoss <= 0.8) &&
+          onlyMoveWpGap >= 12.0 &&
+          wpBefore < 90 &&
+          wpAfter >= 40
+        ) {
           if (playedBest) rec.wpLoss = 0;
-          return { category: "best", accuracy: playedBest ? 100 : Math.max(94, acc), cpLoss: playedBest ? 0 : rawCpLoss };
+          return { category: "great", accuracy: playedBest ? 100 : Math.max(97, acc), cpLoss: playedBest ? 0 : rawCpLoss };
         }
-        if (wpLoss <= 2.2 && dampedCpLoss <= 45) {
+
+        if (playedBest || wpLoss <= 0.4) {
+          if (playedBest) rec.wpLoss = 0;
+          return { category: "best", accuracy: playedBest ? 100 : Math.max(96, acc), cpLoss: playedBest ? 0 : rawCpLoss };
+        }
+        if (wpLoss <= 2.0) {
           return { category: "excellent", accuracy: acc, cpLoss: rawCpLoss };
         }
-        if (wpLoss <= 4.8 && dampedCpLoss <= 85) {
+        if (wpLoss <= 5.0) {
           return { category: "good", accuracy: acc, cpLoss: rawCpLoss };
         }
 
-        // Przeoczenie (Miss): zmarnowana wyraźna wygrana lub brak kary za błąd/blunder rywala,
-        // ale bez oddania własnej pozycji do całkowicie przegranej
-        const opponentJustErred = prevMoveCategory === "blunder" || prevMoveCategory === "mistake";
-        const hadWinningChance = wpBefore >= 68 || (opponentJustErred && wpBefore >= 60);
-        const droppedHard = wpLoss >= 10 || dampedCpLoss >= 180;
-        if (hadWinningChance && droppedHard && wpAfter >= 38) {
-          return { category: "miss", accuracy: Math.min(acc, 45), cpLoss: rawCpLoss };
+        // Przeoczenie (Miss): niewykorzystana wyraźna szansa lub błąd rywala,
+        // przy zachowaniu pozycji co najmniej bliskiej równej (wpAfter >= 47)
+        const opponentJustErred = prevMoveCategory === "blunder" || prevMoveCategory === "mistake" || prevMoveCategory === "miss";
+        const hadBigChance = wpBefore >= 72 || (opponentJustErred && wpBefore >= 62);
+        const staysNotLosing = wpAfter >= 47;
+        const lostClearEdge = wpAfter <= 72 || wpLoss >= 20.0;
+        if (hadBigChance && wpLoss >= 12.0 && staysNotLosing && lostClearEdge) {
+          return { category: "miss", accuracy: Math.min(acc, 55), cpLoss: rawCpLoss };
         }
 
-        if (wpLoss <= 9.5 && dampedCpLoss <= 165) {
+        if (wpLoss <= 10.0) {
           return { category: "inaccuracy", accuracy: acc, cpLoss: rawCpLoss };
         }
-        if (wpLoss <= 16.5 && dampedCpLoss <= 290) {
+        if (wpLoss <= 20.0) {
           return { category: "mistake", accuracy: acc, cpLoss: rawCpLoss };
         }
-        return { category: "blunder", accuracy: Math.min(acc, 32), cpLoss: rawCpLoss };
+        return { category: "blunder", accuracy: Math.min(acc, 38), cpLoss: rawCpLoss };
       }
 
       function buildMoveNote(rec, cat) {
@@ -1346,7 +1467,7 @@
         const { headers, positions, parsedMoves } = parsed;
         const total = parsedMoves.length;
         const analyzedMoves = [];
-        const timePerMove = depth >= 4 ? 520 : (depth === 3 ? 260 : 120);
+        const spec = getEngineSearchSpec(depth);
 
         let prevEvalWhite = 30;
         let prevBestRes = null;
@@ -1385,9 +1506,12 @@
             let bestMove = null, bestSan = null, pvMoves = [], pvSans = [], onlyMoveGap = 0;
             let evalAfter = 0, mateAfter = null;
 
+            const sacInfo = detectMaterialSacrifice(posBefore, pm.move, posAfter);
+            const prevMoveCategory = i > 0 ? analyzedMoves[i - 1].category : null;
+
             if (depth > 0) {
               if (!prevBestRes) {
-                prevBestRes = await searchPositionAsync(posBefore, depth, timePerMove);
+                prevBestRes = await searchPositionAsync(posBefore, spec.depth, spec.movetime, { useRawDepth: true });
                 if (state.cancelToken !== myToken) return;
                 evalBefore = prevBestRes.scoreWhite;
                 mateBefore = prevBestRes.mateIn;
@@ -1398,23 +1522,50 @@
               pvSans = prevBestRes.pvSans;
               onlyMoveGap = prevBestRes.onlyMoveGap || 0;
 
-              const afterRes = await searchPositionAsync(posAfter, depth, timePerMove);
+              let afterRes = await searchPositionAsync(posAfter, spec.depth, spec.movetime, { useRawDepth: true });
               if (state.cancelToken !== myToken) return;
               evalAfter = afterRes.scoreWhite;
               mateAfter = afterRes.mateIn;
 
-              // Ochrona przed 1-półruchowym efektem horyzontu przy zgodności z #1 ruchem silnika
+              // Wstępna klasyfikacja do wykrycia kandydatów wymagających głębszej weryfikacji
+              const probeRec = {
+                side: pm.side,
+                san: pm.san,
+                move: pm.move,
+                evalBefore,
+                mateBefore,
+                evalAfter,
+                mateAfter,
+                bestMove,
+                onlyMoveGap,
+                wpLoss: 0,
+                onlyMoveWpGap: 0
+              };
+              const prelim = classifyMove(probeRec, isBookPos, sacInfo, prevMoveCategory);
               const playedSameAsBest = bestMove && moveKey(pm.move) === moveKey(bestMove);
-              if (playedSameAsBest && Math.abs(evalAfter - evalBefore) > 220 && depth < 5) {
-                const verifyRes = await searchPositionAsync(posBefore, depth + 1, Math.round(timePerMove * 1.4));
+              const needsVerify =
+                (playedSameAsBest && Math.abs(evalAfter - evalBefore) > 180) ||
+                prelim.category === "blunder" ||
+                prelim.category === "miss" ||
+                prelim.category === "brilliant" ||
+                prelim.category === "great";
+
+              if (needsVerify && spec.verifyDepth > spec.depth) {
+                const verifyBefore = await searchPositionAsync(posBefore, spec.verifyDepth, spec.verifyTime, { useRawDepth: true });
                 if (state.cancelToken !== myToken) return;
-                evalBefore = verifyRes.scoreWhite;
-                mateBefore = verifyRes.mateIn;
-                bestMove = verifyRes.bestMove;
-                bestSan = verifyRes.bestSan;
-                pvMoves = verifyRes.pvMoves;
-                pvSans = verifyRes.pvSans;
-                onlyMoveGap = verifyRes.onlyMoveGap || 0;
+                evalBefore = verifyBefore.scoreWhite;
+                mateBefore = verifyBefore.mateIn;
+                bestMove = verifyBefore.bestMove;
+                bestSan = verifyBefore.bestSan;
+                pvMoves = verifyBefore.pvMoves;
+                pvSans = verifyBefore.pvSans;
+                onlyMoveGap = verifyBefore.onlyMoveGap || 0;
+
+                const verifyAfter = await searchPositionAsync(posAfter, spec.verifyDepth, spec.verifyTime, { useRawDepth: true });
+                if (state.cancelToken !== myToken) return;
+                evalAfter = verifyAfter.scoreWhite;
+                mateAfter = verifyAfter.mateIn;
+                afterRes = verifyAfter; // następny ruch skorzysta już z głębszej oceny
               }
 
               prevEvalWhite = evalAfter;
@@ -1425,12 +1576,6 @@
               evalAfter = posAfter.turn === WHITE ? rawEvalSide : -rawEvalSide;
               prevEvalWhite = evalAfter;
             }
-
-            // Sprawdź, czy ruch był realnym poświęceniem (figura na atakowanym, niebronionym polu lub ciężka figura pod biciem)
-            const movedPt = pieceType(posAfter.board[pm.move.to]);
-            const attackedByOpp = posAfter.isSquareAttacked(pm.move.to, pm.side ^ 1);
-            const defendedByUs = posAfter.isSquareAttacked(pm.move.to, pm.side);
-            const isSacrifice = !pm.move.cap && movedPt >= KNIGHT && movedPt <= QUEEN && attackedByOpp && (!defendedByUs || movedPt >= ROOK);
 
             const rec = {
               ply: i + 1,
@@ -1448,13 +1593,13 @@
               wpLoss: 0,
               cpLoss: 0,
               onlyMoveGap,
+              onlyMoveWpGap: 0,
               openingMatch: nonTrapBookMatches.length > 0 ? nonTrapBookMatches[0] : (bookMatches.length > 0 ? bookMatches[0] : null)
             };
 
-            const prevMoveCategory = i > 0 ? analyzedMoves[i - 1].category : null;
             const cls = depth === 0
               ? { category: isBookPos ? "book" : "good", accuracy: 88, cpLoss: 0 }
-              : classifyMove(rec, isBookPos, isSacrifice, prevMoveCategory);
+              : classifyMove(rec, isBookPos, sacInfo, prevMoveCategory);
             rec.category = cls.category;
             rec.accuracy = cls.accuracy;
             rec.cpLoss = cls.cpLoss || 0;
