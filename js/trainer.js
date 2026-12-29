@@ -301,7 +301,26 @@ const TrainerApp = (() => {
     }
     return min;
   }
+  
+  function collectNodeDiffs(node, out = new Set()) {
+    for (let i = 0; i < node.directLines.length; i++) {
+      out.add(node.directLines[i].diff || 1);
+    }
+    for (const child of node.children.values()) {
+      collectNodeDiffs(child, out);
+    }
+    return out;
+  }
 
+  function renderDiffDotsHtml(diffs, extraCls = "") {
+    const ordered = [1, 2, 3].filter(d => diffs.includes(d));
+    if (!ordered.length) return "";
+    const dots = ordered
+      .map(d => `<span class="exp-diff-dot exp-diff-dot-${d}" title="${DIFF_META[d].label}"></span>`)
+      .join("");
+    const cls = extraCls ? `exp-diff-dots ${extraCls}` : "exp-diff-dots";
+    return `<span class="${cls}">${dots}</span>`;
+  }
   function formatPlyMove(plyIdx, san) {
     const moveNum = (plyIdx >> 1) + 1;
     return plyIdx % 2 === 0 ? `${moveNum}.${san}` : `${moveNum}…${san}`;
@@ -353,7 +372,7 @@ const TrainerApp = (() => {
     return labels;
   }
 
-  function renderBreadcrumbSelectorHtml(tree, browsePath, activeId, compact = false) {
+function renderBreadcrumbSelectorHtml(tree, browsePath, activeId, compact = false) {
     const node = resolveTreeNode(tree, browsePath);
     if (!node) return "";
     const canGoUp = node.path.length > 1;
@@ -373,10 +392,12 @@ const TrainerApp = (() => {
       const isAct = op.id === activeId;
       const isMast = !!state.mastered[op.id];
       const lbl = directLabels.get(op.id) || op.eco;
+      const dotsHtml = renderDiffDotsHtml([op.diff || 1], "vp-diff-dots");
       const title = `${op.eco} • ${op.name} • ${formatMovePreview(op, 12)} (${op.length} półr.)`;
       return `
         <button type="button" class="variant-pill is-direct ${isAct ? "active" : ""}" data-pick-op="${SharedUtils.escapeHtml(op.id)}" title="${SharedUtils.escapeHtml(title)}">
           <span>${SharedUtils.escapeHtml(lbl)}</span>
+          ${dotsHtml}
           ${isMast ? `<span class="vp-check">✓</span>` : ""}
         </button>
       `;
@@ -392,10 +413,12 @@ const TrainerApp = (() => {
         const leafOp = child.directLines[0];
         const isAct = leafOp.id === activeId;
         const isMast = !!state.mastered[leafOp.id];
+        const dotsHtml = renderDiffDotsHtml([leafOp.diff || 1], "vp-diff-dots");
         const title = `${leafOp.eco} • ${leafOp.name} • ${formatMovePreview(leafOp, 12)} (${leafOp.length} półr.)`;
         return `
           <button type="button" class="variant-pill ${isAct ? "active" : ""}" data-pick-op="${SharedUtils.escapeHtml(leafOp.id)}" title="${SharedUtils.escapeHtml(title)}">
             <span>${SharedUtils.escapeHtml(child.label)}</span>
+            ${dotsHtml}
             ${isMast ? `<span class="vp-check">✓</span>` : ""}
           </button>
         `;
@@ -403,10 +426,12 @@ const TrainerApp = (() => {
       const hasActive = nodeHasLine(child, activeId);
       const mastCnt = countNodeMastered(child);
       const allMast = mastCnt > 0 && mastCnt === child.totalLines;
+      const dotsHtml = renderDiffDotsHtml(Array.from(collectNodeDiffs(child)), "vp-diff-dots");
       const title = `Otwórz podwarianty: ${child.path.join(" › ")} (${child.totalLines} ${plPlural(child.totalLines, "linia", "linie", "linii")})`;
       return `
         <button type="button" class="variant-pill is-branch ${hasActive ? "has-active" : ""}" data-drill-path="${SharedUtils.escapeHtml(JSON.stringify(child.path))}" title="${SharedUtils.escapeHtml(title)}">
           <span>${SharedUtils.escapeHtml(child.label)}</span>
+          ${dotsHtml}
           ${allMast ? `<span class="vp-check">✓</span>` : ""}
           <span class="vp-branch-cnt">${child.totalLines} ▸</span>
         </button>
