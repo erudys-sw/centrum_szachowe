@@ -2477,8 +2477,45 @@ button.vc-crumb:hover {
 .ccsync-games-list {
   border: 1px solid #35322d;
   border-radius: 9px;
-  overflow: hidden;
+  overflow-x: hidden;
+  overflow-y: auto;
+  max-height: 560px;
   background: #1c1b18;
+}
+.ccsync-games-list::-webkit-scrollbar {
+  width: 7px;
+}
+.ccsync-games-list::-webkit-scrollbar-track {
+  background: #161512;
+}
+.ccsync-games-list::-webkit-scrollbar-thumb {
+  background: #47443e;
+  border-radius: 999px;
+}
+.ccsync-game-row.is-analyzed-max {
+  background: rgba(27, 172, 166, 0.06);
+}
+.ccsync-game-row.is-analyzed-max:hover {
+  background: rgba(27, 172, 166, 0.11);
+}
+.ccsync-an-pill {
+  display: inline-flex;
+  align-items: center;
+  width: fit-content;
+  font-family: var(--mono);
+  font-size: 10px;
+  font-weight: 800;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: rgba(150, 188, 75, 0.14);
+  border: 1px solid rgba(150, 188, 75, 0.42);
+  color: #d6f792;
+  margin-top: 1px;
+}
+.ccsync-an-pill.is-max {
+  background: rgba(27, 172, 166, 0.2);
+  border-color: rgba(27, 172, 166, 0.55);
+  color: #8bf2ec;
 }
 .ccsync-game-row {
   display: grid;
