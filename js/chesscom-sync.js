@@ -6,7 +6,9 @@ const ChessComSync = (() => {
 
   const STORAGE_KEY = "chess_hub_chesscom_v1";
   const AUTO_REFRESH_MS = 15 * 60 * 1000; // 15 min
-  const MAX_RECENT_GAMES = 8;
+  const MAX_RECENT_GAMES = 20;
+  const MAX_ARCHIVE_MONTHS = 12;
+  const movesKeyCache = new Map();
 
   const el = id => document.getElementById(id);
 
@@ -252,7 +254,47 @@ const ChessComSync = (() => {
       return "";
     }
   }
+  
+  function normalizePgn(pgn) {
+    return String(pgn || "").replace(/\s+/g, " ").trim();
+  }
 
+  function getGameMovesKey(game) {
+    if (!game || !game.pgn) return "";
+    if (movesKeyCache.has(game.pgn)) return movesKeyCache.get(game.pgn);
+    const key = (typeof AnalysisApp !== "undefined" && AnalysisApp.getPgnMovesKey)
+      ? AnalysisApp.getPgnMovesKey(game.pgn)
+      : "";
+    if (key) movesKeyCache.set(game.pgn, key);
+    return key;
+  }
+
+  function pruneMovesKeyCache() {
+    const activePgns = new Set(state.recentGames.map(g => g && g.pgn).filter(Boolean));
+    for (const key of movesKeyCache.keys()) {
+      if (!activePgns.has(key)) movesKeyCache.delete(key);
+    }
+  }
+
+  function hasDisplayedGame(movesKey, normPgn) {
+    const cleanMovesKey = typeof movesKey === "string" ? movesKey.trim() : "";
+    const cleanNormPgn = typeof normPgn === "string" ? normPgn.trim() : "";
+    if (!cleanMovesKey && !cleanNormPgn) return false;
+    return state.recentGames.some(g => {
+      if (!g || !g.pgn) return false;
+      if (cleanMovesKey && getGameMovesKey(g) === cleanMovesKey) return true;
+      if (cleanNormPgn && normalizePgn(g.pgn) === cleanNormPgn) return true;
+      return false;
+    });
+  }
+
+  function getGameAnalysisStatus(game) {
+    if (!game || !game.pgn || typeof AnalysisApp === "undefined" || !AnalysisApp.getSavedGameStatus) {
+      return null;
+    }
+    return AnalysisApp.getSavedGameStatus(game.pgn, getGameMovesKey(game));
+  }
+  
   async function syncAccount(rawInput, silent = false) {
     const clean = normalizeUsername(rawInput);
     if (!isValidUsername(clean)) {
@@ -280,7 +322,7 @@ const ChessComSync = (() => {
 
       let recentGames = [];
       const archives = archivesRaw && Array.isArray(archivesRaw.archives) ? archivesRaw.archives : [];
-      const latestUrls = archives.slice(-2).reverse();
+      const latestUrls = archives.slice().reverse().slice(0, MAX_ARCHIVE_MONTHS);
       const collected = [];
       for (const aUrl of latestUrls) {
         const safeUrl = safeHttpsUrl(aUrl);
@@ -288,7 +330,10 @@ const ChessComSync = (() => {
         try {
           const monthData = await fetchJson(safeUrl);
           if (monthData && Array.isArray(monthData.games)) {
-            collected.push(...monthData.games);
+            const validGames = monthData.games.filter(
+              g => g && g.pgn && (!g.rules || g.rules === "chess") && g.white && g.black
+            );
+            collected.push(...validGames);
           }
           if (collected.length >= MAX_RECENT_GAMES) break;
         } catch (_) {}
@@ -309,6 +354,7 @@ const ChessComSync = (() => {
       };
       state.stats = parseStats(statsRaw);
       state.recentGames = recentGames;
+      pruneMovesKeyCache();
       state.lastSyncedAt = Date.now();
       state.loading = false;
       state.error = "";
@@ -337,6 +383,7 @@ const ChessComSync = (() => {
     state.profile = null;
     state.stats = null;
     state.recentGames = [];
+    movesKeyCache.clear();
     state.lastSyncedAt = 0;
     state.loading = false;
     state.error = "";
@@ -376,7 +423,15 @@ const ChessComSync = (() => {
 
   function openGameInAnalyzer(game) {
     if (!game || !game.pgn) return;
+    const status = getGameAnalysisStatus(game);
     const goBtn = document.querySelector(".js-go-analysis");
+
+    if (status && status.isMaxDepth && typeof AnalysisApp !== "undefined" && AnalysisApp.loadSavedGame) {
+      if (goBtn) goBtn.click();
+      AnalysisApp.loadSavedGame(status.id, { userColor: game.userColor });
+      return;
+    }
+
     if (goBtn) goBtn.click();
 
     setTimeout(() => {
@@ -384,6 +439,8 @@ const ChessComSync = (() => {
       if (modal && !modal.classList.contains("open")) {
         el("an-btnOpenImport")?.click();
       }
+      el("an-importError")?.classList.remove("show");
+      el("an-importProgress")?.classList.remove("show");
       const pgnInput = el("an-pgnInput");
       if (!pgnInput) {
         copyPgn(game.pgn);
@@ -400,7 +457,11 @@ const ChessComSync = (() => {
         flipCb.checked = game.userColor === "black";
         flipCb.dispatchEvent(new Event("change", { bubbles: true }));
       }
-      toast("Wklejono partię z Chess.com — kliknij „Wczytaj i przeanalizuj”");
+      toast(
+        status
+          ? `Wklejono PGN od nowa (poprzednio: ${status.depth === 0 ? "podgląd" : "głęb. " + status.depth}) — wybierz głębokość i kliknij „Wczytaj i przeanalizuj”`
+          : "Wklejono partię z Chess.com — kliknij „Wczytaj i przeanalizuj”"
+      );
     }, 60);
   }
 
@@ -507,33 +568,53 @@ const ChessComSync = (() => {
     if (!state.recentGames.length) {
       gamesHtml = `<div class="ccsync-empty">Brak niedawnych partii w publicznym archiwum Chess.com.</div>`;
     } else {
+      const renderedRows = state.recentGames.map((g, idx) => {
+        const status = getGameAnalysisStatus(g);
+        const isMax = !!(status && status.isMaxDepth);
+        const sideLabel = g.userColor === "white" ? "Białe" : "Czarne";
+        const oppStr = g.oppRating ? `${g.oppName} (${g.oppRating})` : g.oppName;
+        const accStr = g.accuracy !== null ? ` · Dokł. ${g.accuracy}%` : "";
+        const dateStr = formatGameDate(g.endTime);
+        const depthLabel = status ? (status.depth === 0 ? "Podgląd" : `Głęb. ${status.depth}`) : "";
+        const statusPillHtml = status
+          ? (isMax
+              ? `<span class="ccsync-an-pill is-max" title="Przeanalizowana na maksymalnej głębokości (${esc(status.depth)})">✓ Maks. głęb. (${esc(status.depth)})</span>`
+              : `<span class="ccsync-an-pill" title="Poprzednia analiza na niższej głębokości — kliknięcie Analizuj wklei PGN od nowa">✓ ${esc(depthLabel)}</span>`)
+          : "";
+        const analyzeBtnHtml = isMax
+          ? `<button type="button" class="btn btn-teal ccsync-btn-sm" data-cc-analyze="${idx}" title="Otwórz zapisaną analizę (maks. głębokość ${esc(status.depth)})">✓ Otwórz analizę</button>`
+          : `<button type="button" class="btn btn-primary ccsync-btn-sm" data-cc-analyze="${idx}" title="${status ? `Wklej PGN od nowa (poprzednio: ${depthLabel})` : "Wklej tę partię do Analizy Partii"}">🔍 Analizuj</button>`;
+
+        return {
+          isMax,
+          html: `
+            <div class="ccsync-game-row ${isMax ? "is-analyzed-max" : (status ? "is-analyzed" : "")}">
+              <span class="ccsync-res-pill ${esc(g.resultKey)}">${esc(g.resultLabel)}</span>
+              <div class="ccsync-game-players">
+                <span class="ccsync-game-opp">vs ${esc(oppStr)} <span style="color:var(--text-muted); font-weight:600;">(${sideLabel})</span></span>
+                <span class="ccsync-game-opening">${esc(g.opening || "Partia standardowa")}</span>
+              </div>
+              <div class="ccsync-game-meta">
+                <span>${esc(g.timeClass)}${g.rated ? " · rankingowa" : " · towarzyska"}${esc(accStr)}</span>
+                <span style="color:var(--text-muted);">${esc(dateStr)}</span>
+                ${statusPillHtml}
+              </div>
+              <div class="ccsync-game-actions">
+                <button type="button" class="btn ccsync-btn-sm" data-cc-copy="${idx}" title="Skopiuj zapis PGN">📋 PGN</button>
+                ${analyzeBtnHtml}
+              </div>
+            </div>
+          `
+        };
+      });
+      const maxCount = renderedRows.filter(r => r.isMax).length;
+      const countSuffix = maxCount > 0 ? ` · maks. głęb.: ${maxCount}` : "";
+
       gamesHtml = `
         <div class="ccsync-games-wrap">
-          <div class="ccsync-section-title">Ostatnie partie na Chess.com (${state.recentGames.length})</div>
+          <div class="ccsync-section-title">Ostatnie partie na Chess.com (${state.recentGames.length}${countSuffix})</div>
           <div class="ccsync-games-list">
-            ${state.recentGames.map((g, idx) => {
-              const sideLabel = g.userColor === "white" ? "Białe" : "Czarne";
-              const oppStr = g.oppRating ? `${g.oppName} (${g.oppRating})` : g.oppName;
-              const accStr = g.accuracy !== null ? ` · Dokł. ${g.accuracy}%` : "";
-              const dateStr = formatGameDate(g.endTime);
-              return `
-                <div class="ccsync-game-row">
-                  <span class="ccsync-res-pill ${esc(g.resultKey)}">${esc(g.resultLabel)}</span>
-                  <div class="ccsync-game-players">
-                    <span class="ccsync-game-opp">vs ${esc(oppStr)} <span style="color:var(--text-muted); font-weight:600;">(${sideLabel})</span></span>
-                    <span class="ccsync-game-opening">${esc(g.opening || "Partia standardowa")}</span>
-                  </div>
-                  <div class="ccsync-game-meta">
-                    <span>${esc(g.timeClass)}${g.rated ? " · rankingowa" : " · towarzyska"}${esc(accStr)}</span>
-                    <span style="color:var(--text-muted);">${esc(dateStr)}</span>
-                  </div>
-                  <div class="ccsync-game-actions">
-                    <button type="button" class="btn ccsync-btn-sm" data-cc-copy="${idx}" title="Skopiuj zapis PGN">📋 PGN</button>
-                    <button type="button" class="btn btn-primary ccsync-btn-sm" data-cc-analyze="${idx}" title="Wklej tę partię do Analizy Partii">🔍 Analizuj</button>
-                  </div>
-                </div>
-              `;
-            }).join("")}
+            ${renderedRows.map(r => r.html).join("")}
           </div>
         </div>
       `;
@@ -597,9 +678,11 @@ const ChessComSync = (() => {
     init();
   }
 
-  return {
+return {
     getUsername: () => state.username,
     refresh: () => (state.username ? syncAccount(state.username, false) : undefined),
-    disconnect: disconnectAccount
+    disconnect: disconnectAccount,
+    hasDisplayedGame,
+    refreshView: render
   };
 })();
