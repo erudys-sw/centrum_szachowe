@@ -339,6 +339,9 @@ const AppRouter = (() => {
 
     renderStatsNextOpening(trSummary.nextRecommendation);
     renderStatsGamesList(stData.games);
+    if (typeof ChessComSync !== "undefined" && ChessComSync.refreshView) {
+      ChessComSync.refreshView();
+    }
   }
 
   function refreshDashboards() {
