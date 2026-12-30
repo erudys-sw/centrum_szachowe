@@ -634,7 +634,38 @@
           <div id="st-kpiStreakSub" class="kpi-sub">Najdłuższa seria: 🔥 0</div>
         </div>
       </section>
+      
+<!-- Synchronizacja z kontem Chess.com -->
+      <section id="st-chesscomPanel" class="ccsync-panel" aria-label="Synchronizacja z Chess.com">
+        <div class="panel-header ccsync-header">
+          <div class="ccsync-header-left">
+            <span>♟️ Synchronizacja z Chess.com</span>
+            <span id="ccsync-statusBadge" class="ccsync-status-pill">Niepołączono</span>
+          </div>
+          <div class="ccsync-header-actions">
+            <button type="button" id="ccsync-btnRefresh" class="btn ccsync-btn-sm" title="Pobierz aktualne dane z Chess.com" style="display:none;">↻ Odśwież</button>
+            <button type="button" id="ccsync-btnDisconnect" class="btn btn-danger-ghost ccsync-btn-sm" title="Usuń zapisany nick i dane z przeglądarki" style="display:none;">Odłącz</button>
+          </div>
+        </div>
 
+        <div class="ccsync-content">
+          <form id="ccsync-form" class="ccsync-form" autocomplete="off">
+            <input
+              id="ccsync-usernameInput"
+              class="search-input ccsync-input"
+              type="text"
+              placeholder="Wpisz swój nick z Chess.com (np. Hikaru)"
+              aria-label="Nick na Chess.com"
+              spellcheck="false"
+            />
+            <button type="submit" id="ccsync-btnSaveSync" class="btn btn-teal ccsync-submit">🔄 Zapisz i synchronizuj</button>
+          </form>
+
+          <div id="ccsync-error" class="ccsync-error" role="alert" style="display:none;"></div>
+          <div id="ccsync-body" class="ccsync-body"></div>
+        </div>
+      </section>
+      
       <!-- Karta: Następny wariant ostatnio opanowanego otwarcia / następne otwarcie -->
       <section id="st-nextOpeningCard" class="stats-next-card" role="button" tabindex="0" aria-label="Przejdź do następnego wariantu w Trenerze Otwarć">
         <div class="stats-next-left">
@@ -752,5 +783,6 @@
   <script src="js/analyzer.js"></script>
   <script src="js/trainer.js"></script>
   <script src="js/main.js"></script>
+  <script src="js/chesscom-sync.js"></script>
 </body>
 </html>
