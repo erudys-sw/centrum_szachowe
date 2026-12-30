@@ -37,10 +37,21 @@
 
       let savedGames = savedStore.games;
 
-      function persistGames() {
+function persistGames() {
         try {
           localStorage.setItem(STORAGE_KEY, JSON.stringify({ games: savedGames }));
-        } catch (_) {}
+        } catch (_) {
+          // Przy braku miejsca w localStorage usuń najstarsze cache analizy, zachowując statystyki
+          for (let i = savedGames.length - 1; i >= 0; i--) {
+            if (savedGames[i] && savedGames[i].analysisCache) {
+              delete savedGames[i].analysisCache;
+              try {
+                localStorage.setItem(STORAGE_KEY, JSON.stringify({ games: savedGames }));
+                break;
+              } catch (__) {}
+            }
+          }
+        }
         if (typeof AppRouter !== "undefined" && AppRouter.refreshDashboards) {
           AppRouter.refreshDashboards();
         }
@@ -71,12 +82,164 @@
         return "";
       }
 
+      function getMaxImportDepth() {
+        const sel = el("an-importDepth");
+        if (sel && sel.options && sel.options.length > 0) {
+          let maxD = -Infinity;
+          for (const opt of sel.options) {
+            const v = parseInt(opt.value, 10);
+            if (Number.isFinite(v) && v > maxD) maxD = v;
+          }
+          if (maxD > 0) return maxD;
+        }
+        return 5;
+      }
+
+      function getPgnMovesKey(pgn) {
+        if (typeof pgn !== "string" || !pgn.trim()) return "";
+        try {
+          return getMovesSignature(parsePgnText(pgn).parsedMoves);
+        } catch (_) {
+          return "";
+        }
+      }
+
+      function findSavedGameRecord(pgn, knownMovesKey = "") {
+        const movesKey = knownMovesKey || getPgnMovesKey(pgn);
+        const normPgn = normalizePgnKey(pgn);
+        let best = null;
+        for (const g of savedGames) {
+          const savedKey = getSavedGameKey(g);
+          const isMatch = (movesKey && savedKey === movesKey) || (normPgn && normalizePgnKey(g.pgn) === normPgn);
+          if (!isMatch) continue;
+          if (!best) {
+            best = g;
+            continue;
+          }
+          const dG = typeof g.depth === "number" ? g.depth : -1;
+          const dBest = typeof best.depth === "number" ? best.depth : -1;
+          if (dG > dBest || (dG === dBest && (g.savedAt || 0) > (best.savedAt || 0))) {
+            best = g;
+          }
+        }
+        return best;
+      }
+
+      function getSavedGameStatus(pgn, knownMovesKey = "") {
+        const g = findSavedGameRecord(pgn, knownMovesKey);
+        if (!g) return null;
+        const maxDepth = getMaxImportDepth();
+        const depth = typeof g.depth === "number" ? g.depth : 0;
+        return {
+          id: g.id,
+          depth,
+          maxDepth,
+          isMaxDepth: depth >= maxDepth,
+          hasCache: !!(g.analysisCache && g.analysisCache.v === 1 && Array.isArray(g.analysisCache.moves)),
+          userSide: g.userSide === BLACK ? BLACK : WHITE
+        };
+      }
+
+      function packMove(m) {
+        return m ? [m.from, m.to, m.promo || 0] : null;
+      }
+
+      function matchLegalMove(pos, packed) {
+        if (!Array.isArray(packed) || packed.length < 2) return null;
+        const from = packed[0], to = packed[1], promo = packed[2] || 0;
+        const legal = pos.generateLegalMoves(false);
+        return legal.find(x => x.from === from && x.to === to && (x.promo || 0) === promo) || null;
+      }
+
+      function serializeAnalysisCache(analyzedMoves, depth) {
+        return {
+          v: 1,
+          depth,
+          moves: analyzedMoves.map(rec => ({
+            eb: rec.evalBefore,
+            mb: rec.mateBefore ?? null,
+            ea: rec.evalAfter,
+            ma: rec.mateAfter ?? null,
+            bm: packMove(rec.bestMove),
+            bs: rec.bestSan || null,
+            pv: Array.isArray(rec.pvMoves) ? rec.pvMoves.map(packMove).filter(Boolean) : [],
+            ps: Array.isArray(rec.pvSans) ? rec.pvSans : [],
+            wl: Math.round((rec.wpLoss || 0) * 100) / 100,
+            cl: Math.round((rec.cpLoss || 0) * 10) / 10,
+            og: rec.onlyMoveGap || 0,
+            ow: Math.round((rec.onlyMoveWpGap || 0) * 100) / 100,
+            c: rec.category,
+            a: Math.round((rec.accuracy || 0) * 100) / 100
+          }))
+        };
+      }
+
+      function restoreMovesFromCache(parsed, cache) {
+        if (!cache || cache.v !== 1 || !Array.isArray(cache.moves)) return null;
+        const { positions, parsedMoves } = parsed;
+        if (cache.moves.length !== parsedMoves.length) return null;
+
+        const restored = [];
+        for (let i = 0; i < parsedMoves.length; i++) {
+          const pm = parsedMoves[i];
+          const cm = cache.moves[i];
+          if (!cm || typeof cm !== "object") return null;
+
+          const posBefore = positions[i];
+          const posAfter = positions[i + 1];
+          const bestMove = cm.bm ? matchLegalMove(posBefore, cm.bm) : null;
+
+          const pvMoves = [];
+          if (Array.isArray(cm.pv) && cm.pv.length > 0) {
+            const sim = posBefore.clone();
+            for (let j = 0; j < cm.pv.length; j++) {
+              const mv = matchLegalMove(sim, cm.pv[j]);
+              if (!mv) break;
+              pvMoves.push(mv);
+              sim.makeMove(mv);
+            }
+          }
+
+          const bookMatches = OpeningBook.getMatchesAtHash(posAfter.hash);
+          const nonTrapBookMatches = bookMatches.filter(m => m.category !== "Pułapki");
+          const openingMatch = nonTrapBookMatches.length > 0
+            ? nonTrapBookMatches[0]
+            : (bookMatches.length > 0 ? bookMatches[0] : null);
+
+          const rec = {
+            ply: i + 1,
+            side: pm.side,
+            san: pm.san,
+            move: pm.move,
+            evalBefore: typeof cm.eb === "number" ? cm.eb : 0,
+            mateBefore: cm.mb ?? null,
+            evalAfter: typeof cm.ea === "number" ? cm.ea : 0,
+            mateAfter: cm.ma ?? null,
+            bestMove,
+            bestSan: cm.bs || (bestMove ? posBefore.moveToSan(bestMove) : null),
+            pvMoves,
+            pvSans: Array.isArray(cm.ps) ? cm.ps : [],
+            wpLoss: typeof cm.wl === "number" ? cm.wl : 0,
+            cpLoss: typeof cm.cl === "number" ? cm.cl : 0,
+            onlyMoveGap: typeof cm.og === "number" ? cm.og : 0,
+            onlyMoveWpGap: typeof cm.ow === "number" ? cm.ow : 0,
+            openingMatch,
+            category: cm.c && CATEGORIES[cm.c] ? cm.c : "good",
+            accuracy: typeof cm.a === "number" ? cm.a : 0
+          };
+          rec.note = buildMoveNote(rec, rec.category);
+          restored.push(rec);
+        }
+        return restored;
+      }
+
       const state = {
         positions: [new Position()],
         moves: [], // [{ ply, side, san, move, evalBefore, evalAfter, mateAfter, bestMove, bestSan, pvMoves, pvSans, category, accuracy, wpLoss, note, openingMatch }]
         headers: { White: "Białe", Black: "Czarne", Result: "*", Event: "" },
         rawPgn: "",
         currentGameId: null,
+        currentDepth: null,
         currentPly: 0,
         flipped: false,
         showArrow: true,
@@ -1627,6 +1790,7 @@
           state.moves = analyzedMoves;
           state.currentPly = 0;
           state.variant = null;
+          state.currentDepth = depth;
           state.drill.active = false;
           state.drill.pendingPromo = null;
           el("an-promoOverlay").classList.remove("open");
@@ -1655,14 +1819,63 @@
             });
           }
 
-          const alreadySaved = existingIdx >= 0;
-          if (alreadySaved) {
-            // Partia była już wcześniej wczytana — podepnij jej ID bez ponownego dodawania ani nadpisywania statystyk
-            state.currentGameId = savedGames[existingIdx].id;
-          } else {
-            const totalErrorsUser = analyzedMoves.filter(m => m.side === state.userSide && ERROR_CATS.has(m.category)).length;
-            const totalErrorsAll = analyzedMoves.filter(m => ERROR_CATS.has(m.category)).length;
+          const maxDepth = getMaxImportDepth();
+          const isSyncedDisplayed = typeof ChessComSync !== "undefined" && ChessComSync.hasDisplayedGame
+            ? ChessComSync.hasDisplayedGame(movesKey, normPgn)
+            : false;
+          const shouldCacheAnalysis = depth >= maxDepth && isSyncedDisplayed;
+          const totalErrorsUser = analyzedMoves.filter(m => m.side === state.userSide && ERROR_CATS.has(m.category)).length;
+          const totalErrorsAll = analyzedMoves.filter(m => ERROR_CATS.has(m.category)).length;
 
+          const alreadySaved = existingIdx >= 0;
+          let upgradedSaved = false;
+          let cachedBackfilled = false;
+
+          if (alreadySaved) {
+            const prev = savedGames[existingIdx];
+            const prevDepth = typeof prev.depth === "number" ? prev.depth : -1;
+            state.currentGameId = prev.id;
+
+            if (depth > prevDepth) {
+              const prevFixed = Array.isArray(prev.fixedErrorMoves) ? prev.fixedErrorMoves : [];
+              const nextFixed = prev.userSide === state.userSide
+                ? prevFixed.filter(idx => Number.isInteger(idx) && idx >= 0 && idx < total && ERROR_CATS.has(analyzedMoves[idx].category))
+                : [];
+              Object.assign(prev, {
+                pgn: raw,
+                movesKey,
+                savedAt: Date.now(),
+                white: headers.White || "Białe",
+                black: headers.Black || "Czarne",
+                result: headers.Result || "*",
+                event: headers.Event || "",
+                userSide: state.userSide,
+                depth,
+                movesCount: total,
+                openingId: state.detectedOpening ? state.detectedOpening.line.id : null,
+                openingEco: state.detectedOpening ? state.detectedOpening.line.eco : null,
+                openingName: state.detectedOpening ? state.detectedOpening.line.name : null,
+                accuracyWhite: accW,
+                accuracyBlack: accB,
+                eloWhite: eloW,
+                eloBlack: eloB,
+                accuracyUser: state.userSide === WHITE ? accW : accB,
+                eloUser: state.userSide === WHITE ? eloW : eloB,
+                totalErrorsUser,
+                totalErrorsAll,
+                fixedErrorMoves: nextFixed
+              });
+              if (shouldCacheAnalysis) {
+                prev.analysisCache = serializeAnalysisCache(analyzedMoves, depth);
+              }
+              upgradedSaved = true;
+              persistGames();
+            } else if (depth === prevDepth && shouldCacheAnalysis && !prev.analysisCache) {
+              prev.analysisCache = serializeAnalysisCache(analyzedMoves, depth);
+              cachedBackfilled = true;
+              persistGames();
+            }
+          } else {
             const gameRecord = {
               id: "game_" + Date.now() + "_" + Math.random().toString(36).slice(2, 7),
               pgn: raw,
@@ -1688,6 +1901,9 @@
               totalErrorsAll,
               fixedErrorMoves: []
             };
+            if (shouldCacheAnalysis) {
+              gameRecord.analysisCache = serializeAnalysisCache(analyzedMoves, depth);
+            }
 
             savedGames.unshift(gameRecord);
             if (savedGames.length > 200) savedGames = savedGames.slice(0, 200);
@@ -1701,9 +1917,13 @@
           AppRouter.refreshDashboards();
           SharedUtils.showToast(
             alreadySaved
-              ? (existingGameId
-                  ? `Wczytano zapisaną partię (${total} półruchów).`
-                  : `Ta partia była już wcześniej wczytana — nie dodano jej ponownie do statystyk.`)
+              ? (upgradedSaved
+                  ? `Zaktualizowano analizę do głęb. ${depth} (${total} półruchów)!`
+                  : cachedBackfilled
+                    ? `Zapisano pełną analizę (maks. głęb. ${depth}) do szybkiego otwarcia.`
+                    : existingGameId
+                      ? `Wczytano zapisaną partię (${total} półruchów).`
+                      : `Ta partia była już wcześniej wczytana — nie dodano jej ponownie do statystyk.`)
               : `Przeanalizowano ${total} półruchów i zapisano w statystykach!`
           );
         } catch (err) {
@@ -1739,6 +1959,7 @@
         state.headers = { White: "Białe", Black: "Czarne", Result: "*", Event: "" };
         state.rawPgn = "";
         state.currentGameId = null;
+        state.currentDepth = null;
         state.currentPly = 0;
         state.variant = null;
         state.drill.active = false;
@@ -2718,12 +2939,104 @@
         else if (e.key === " ") { e.preventDefault(); toggleAutoplay(); }
       }
 
-      function loadSavedGame(gameId) {
+      function restoreFromSavedCache(gameRecord, opts = {}) {
+        if (!gameRecord || !gameRecord.pgn || !gameRecord.analysisCache) return false;
+        let parsed;
+        try {
+          parsed = parsePgnText(gameRecord.pgn);
+        } catch (_) {
+          return false;
+        }
+        const restoredMoves = restoreMovesFromCache(parsed, gameRecord.analysisCache);
+        if (!restoredMoves) return false;
+
+        stopAutoplay();
+        cancelDrillDrag();
+        if (state.analyzing) {
+          state.cancelToken++;
+          state.analyzing = false;
+          StockfishEngine.stop();
+        }
+        variantReqToken++;
+        engineReqToken++;
+        drillReqToken++;
+        drillBusy = false;
+        resetAsyncUiButtons();
+        el("an-btnStartImport").disabled = false;
+        el("an-importProgress").classList.remove("show");
+        el("an-importError").classList.remove("show");
+
+        const depth = typeof gameRecord.depth === "number"
+          ? gameRecord.depth
+          : (typeof gameRecord.analysisCache.depth === "number" ? gameRecord.analysisCache.depth : getMaxImportDepth());
+        const targetSide = opts.userColor === "black"
+          ? BLACK
+          : (opts.userColor === "white"
+              ? WHITE
+              : (gameRecord.userSide === BLACK ? BLACK : WHITE));
+
+        const wMoves = restoredMoves.filter(m => m.side === WHITE);
+        const bMoves = restoredMoves.filter(m => m.side === BLACK);
+        const accW = depth === 0 ? null : computeSideAccuracy(wMoves);
+        const accB = depth === 0 ? null : computeSideAccuracy(bMoves);
+        const eloW = accW !== null ? estimateElo(accW, wMoves) : null;
+        const eloB = accB !== null ? estimateElo(accB, bMoves) : null;
+
+        state.headers = parsed.headers;
+        state.rawPgn = gameRecord.pgn;
+        state.positions = parsed.positions;
+        state.moves = restoredMoves;
+        state.currentGameId = gameRecord.id;
+        state.currentDepth = depth;
+        state.currentPly = 0;
+        state.variant = null;
+        state.drill.active = false;
+        state.drill.pendingPromo = null;
+        el("an-promoOverlay").classList.remove("open");
+        setPickerSide(targetSide);
+        state.flipped = targetSide === BLACK;
+        state.detectedOpening = OpeningBook.detectFromPositions(parsed.positions);
+        state.accuracy = { white: accW, black: accB, eloWhite: eloW, eloBlack: eloB };
+
+        el("an-pgnModal").classList.remove("open");
+        clearLiveEngineDisplay();
+        renderAll();
+        AppRouter.refreshDashboards();
+        const isMax = depth >= getMaxImportDepth();
+        const depthTxt = depth === 0 ? "podgląd" : (isMax ? `maks. głęb. ${depth}` : `głęb. ${depth}`);
+        SharedUtils.showToast(`Otwarto zapisaną analizę (${depthTxt}).`);
+        return true;
+      }
+
+      function loadSavedGame(gameId, opts = {}) {
         const g = savedGames.find(x => x.id === gameId);
         if (!g) {
           SharedUtils.showToast("Nie znaleziono zapisanej partii.");
           return;
         }
+        const targetSide = opts.userColor === "black"
+          ? BLACK
+          : (opts.userColor === "white"
+              ? WHITE
+              : (g.userSide === BLACK ? BLACK : WHITE));
+        const savedDepth = typeof g.depth === "number" ? g.depth : 0;
+
+        if (state.currentGameId === g.id && state.moves.length > 0 && state.currentDepth !== null && state.currentDepth >= savedDepth) {
+          stopAutoplay();
+          el("an-pgnModal").classList.remove("open");
+          if (opts.userColor && state.userSide !== targetSide) {
+            setPickerSide(targetSide);
+            state.flipped = targetSide === BLACK;
+            renderAll();
+          }
+          SharedUtils.showToast(`Ta partia jest już otwarta w Analizie (głęb. ${state.currentDepth}).`);
+          return;
+        }
+
+        if (g.analysisCache && restoreFromSavedCache(g, opts)) {
+          return;
+        }
+
         stopAutoplay();
         if (state.analyzing) {
           state.cancelToken++;
@@ -2735,13 +3048,12 @@
         el("an-btnStartImport").disabled = false;
         el("an-pgnInput").value = g.pgn || "";
         syncPickerLabelsFromPgn();
-        setPickerSide(g.userSide === BLACK ? BLACK : WHITE);
+        setPickerSide(targetSide);
         el("an-importDepth").value = String(typeof g.depth === "number" ? g.depth : 3);
-        el("an-importFlipBlack").checked = g.userSide === BLACK;
+        el("an-importFlipBlack").checked = targetSide === BLACK;
         el("an-pgnModal").classList.add("open");
         startImportAndAnalyze({ existingGameId: g.id });
       }
-
       function deleteSavedGame(gameId) {
         const idx = savedGames.findIndex(x => x.id === gameId);
         if (idx === -1) return;
@@ -2817,12 +3129,14 @@
         renderAll();
       }
 
-      return {
+return {
         init,
         openImportModal,
         stopAutoplay,
         handleKeydown,
         getSummaryForHome,
+        getPgnMovesKey,
+        getSavedGameStatus,
         loadSavedGame,
         deleteSavedGame,
         getStatsData,
