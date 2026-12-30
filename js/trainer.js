@@ -1424,8 +1424,8 @@ function getOrderedOpenings(sourceList) {
     strip.innerHTML = chips.join("");
   }
 
-  function renderLibraryOrExplorer() {
-    function updateNextOrderBtn() {
+
+  function updateNextOrderBtn() {
     const btn = el("tr-btnNextOrder");
     if (!btn) return;
     const isFamily = state.nextOrderMode === "family";
@@ -1460,7 +1460,6 @@ function getOrderedOpenings(sourceList) {
     el("tr-btnToggleGroup").classList.toggle("active", state.groupVariants);
     el("tr-btnToggleGroup").textContent = state.groupVariants ? "📁 Główne" : "📋 Wszystkie";
     updateNextOrderBtn();
-    el("tr-btnToggleGroup").textContent = state.groupVariants ? "📁 Główne" : "📋 Wszystkie";
 
     libView.style.display = "flex";
     expView.style.display = "none";
