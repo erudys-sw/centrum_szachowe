@@ -684,67 +684,7 @@ function persistGames() {
         applyUserSquareMarks();
         renderArrows();
       }
-
-        // Rysowanie strzałek (trening / silnik na żywo / lepszy ruch)
-        const arrows = [];
-        if (state.drill.active) {
-          const item = state.drill.items[state.drill.index];
-          const rec = item ? state.moves[item.moveIndex] : null;
-          if (rec) {
-            const bestTarget = rec.bestMove || rec.move;
-            if (bestTarget && !item.solvedMove && state.drill.hintLevel >= 2) {
-              arrows.push({ from: bestTarget.from, to: bestTarget.to, color: "#f7c631", width: 17, opacity: 0.92 });
-            } else if (item.solvedMove) {
-              const v = item.variant;
-              const onFirstStep = !v || v.step === 1;
-              const wasSolvedError = (item.status === "clean" || item.status === "retry") && ERROR_CATS.has(rec.category);
-              if (onFirstStep && wasSolvedError && rec.move && moveKey(item.solvedMove) !== moveKey(rec.move)) {
-                arrows.push({ from: rec.move.from, to: rec.move.to, color: "#f7c631", width: 16, opacity: 0.92 });
-              }
-              if (state.drill.viewingGameMove) {
-                arrows.push({ from: item.solvedMove.from, to: item.solvedMove.to, color: "#96bc4b", width: 15, opacity: 0.85 });
-              } else if (v && v.step < v.moves.length) {
-                const nextVarMv = v.moves[v.step].move;
-                arrows.push({ from: nextVarMv.from, to: nextVarMv.to, color: "#1baca6", width: 15, opacity: 0.85 });
-              } else if (onFirstStep && rec.bestMove && moveKey(item.solvedMove) !== moveKey(rec.bestMove)) {
-                arrows.push({ from: rec.bestMove.from, to: rec.bestMove.to, color: "#1baca6", width: 15, opacity: 0.78 });
-              }
-            }
-          }
-        } else if (state.showEngineArrow && state.engineResult && state.engineResult.bestMove) {
-          arrows.push({
-            from: state.engineResult.bestMove.from,
-            to: state.engineResult.bestMove.to,
-            color: "#4f9cf9",
-            width: 17,
-            opacity: 0.92
-          });
-        } else if (state.showArrow && !state.variant && state.currentPly > 0) {
-          const rec = state.moves[state.currentPly - 1];
-          if (rec && rec.bestMove && (rec.category === "blunder" || rec.category === "miss" || rec.category === "mistake" || rec.category === "inaccuracy")) {
-            arrows.push({
-              from: rec.bestMove.from,
-              to: rec.bestMove.to,
-              color: "#1baca6",
-              width: 16,
-              opacity: 0.88
-            });
-          } else if (rec && rec.bestMove && rec.move && moveKey(rec.bestMove) === moveKey(rec.move)) {
-            arrows.push({
-              from: rec.move.from,
-              to: rec.move.to,
-              color: "#96bc4b",
-              width: 15,
-              opacity: 0.65
-            });
-          }
-        } else if (state.showArrow && state.variant && state.variant.step < state.variant.moves.length) {
-          const nextMv = state.variant.moves[state.variant.step].move;
-          arrows.push({ from: nextMv.from, to: nextMv.to, color: "#1baca6", width: 15, opacity: 0.8 });
-        }
-        SharedUtils.renderSvgArrow(el("an-arrowLayer"), arrows, state.flipped);
-      }
-
+        
       function renderHeaderAndSummary() {
         const hasMoves = state.moves.length > 0;
         el("an-btnResetGame").style.display = hasMoves ? "inline-flex" : "none";
@@ -3252,10 +3192,6 @@ function persistGames() {
         el("an-drillHint").disabled = !canSolve || d.hintLevel >= 2;
         el("an-drillHint").textContent = (canSolve && d.hintLevel === 1) ? "💡 Pokaż strzałkę" : "💡 Podpowiedź";
         el("an-drillReveal").disabled = !canSolve;
-        const drillAnBtn = el("an-drillBtnAnalyze");
-        if (drillAnBtn) {
-          drillAnBtn.disabled = !item || item.status === "pending" || d.viewingGameMove;
-        }
 
         const varBox = el("an-drillVariantBox");
         if (item && item.status !== "pending" && item.variant && item.variant.moves.length > 0) {
@@ -3437,8 +3373,6 @@ function persistGames() {
         window.addEventListener("pointerup", onDrillPointerUp);
         window.addEventListener("pointercancel", onDrillPointerUp);
         el("an-promoOverlay").addEventListener("click", (e) => {
-          if (e.target === el("an-promoOverlay")) {
-            el("an-promoOverlay").addEventListener("click", (e) => {
           if (e.target === el("an-promoOverlay")) {
             el("an-promoOverlay").classList.remove("open");
             state.drill.pendingPromo = null;
