@@ -259,7 +259,6 @@ function persistGames() {
           scopeFilter: "errors", // "errors" (domyślnie) | "all" (dobre i gorsze)
           items: [],             // [{ moveIndex, status, attempts, solvedPos, solvedMove, solvedSan, solvedEval, solvedMate }]
           index: 0,
-          selectedSq: -1,
           correctSq: -1,
           wrongSq: -1,
           hintLevel: 0,          // 0 = brak, 1 = pole startowe, 2 = strzałka
@@ -267,6 +266,20 @@ function persistGames() {
           pendingPromo: null,
           drag: null,
           feedback: { type: "normal", text: "", actions: [] }
+        },
+        autoAnalyze: (() => {
+          try { return localStorage.getItem("chess_hub_auto_analyze_v1") === "1"; }
+          catch (_) { return false; }
+        })(),
+        reviewUi: {
+          selectedSq: -1,
+          pendingPromo: null,
+          drag: null
+        },
+        userDraw: {
+          marks: new Set(),      // pola zaznaczone na czerwono (kliknięcie PPM)
+          arrows: new Map(),     // "from-to" -> { from, to } (przeciągnięcie PPM)
+          rightDrag: null        // { fromSq, toSq } podgląd w trakcie przeciągania
         }
       };
 
@@ -288,6 +301,14 @@ function persistGames() {
         }
         const runEngBtn = el("an-btnRunEngine");
         if (runEngBtn) runEngBtn.disabled = false;
+        const drillAnBtn = el("an-drillBtnAnalyze");
+        if (drillAnBtn) {
+          const item = state.drill.items[state.drill.index];
+          drillAnBtn.disabled = state.drill.active && (!item || item.status === "pending" || state.drill.viewingGameMove);
+          drillAnBtn.textContent = "🔍 Analizuj pozycję";
+        }
+        const drillEngSt = el("an-drillEngineStatus");
+        if (drillEngSt) drillEngSt.textContent = "";
       }
 
       function cancelDrillPending() {
@@ -383,6 +404,7 @@ function persistGames() {
       }
 
       function renderEvalBar() {
+        let hasEval = true;
         let cpWhite = 30, mateIn = null;
         if (state.drill.active) {
           const item = state.drill.items[state.drill.index];
@@ -406,8 +428,15 @@ function persistGames() {
           cpWhite = state.engineResult.scoreWhite;
           mateIn = state.engineResult.mateIn;
         } else if (state.variant) {
-          cpWhite = state.variant.evals[state.variant.step] ?? 0;
-          mateIn = state.variant.mates[state.variant.step] ?? null;
+          const vEv = state.variant.evals[state.variant.step];
+          if (vEv === null || vEv === undefined) {
+            hasEval = false;
+            cpWhite = 0;
+            mateIn = null;
+          } else {
+            cpWhite = vEv;
+            mateIn = state.variant.mates[state.variant.step] ?? null;
+          }
         } else if (state.currentPly > 0 && state.moves[state.currentPly - 1]) {
           cpWhite = state.moves[state.currentPly - 1].evalAfter;
           mateIn = state.moves[state.currentPly - 1].mateAfter;
@@ -424,7 +453,7 @@ function persistGames() {
         evalBot.style.height = botPct.toFixed(1) + "%";
 
         const label = el("an-evalLabel");
-        label.textContent = formatEval(cpWhite, mateIn);
+        label.textContent = hasEval ? formatEval(cpWhite, mateIn) : "—";
         const whiteWinning = (mateIn !== null && mateIn !== 0) ? mateIn > 0 : cpWhite >= 0;
         const showOnBottom = state.flipped ? !whiteWinning : whiteWinning;
         if (showOnBottom) {
@@ -436,6 +465,107 @@ function persistGames() {
           label.style.bottom = "auto";
           label.style.color = state.flipped ? "#161512" : "#f4f4ef";
         }
+      }
+
+      function applyUserSquareMarks() {
+        const boardEl = el("an-chessboard");
+        if (!boardEl) return;
+        boardEl.querySelectorAll(".sq-user-mark-layer").forEach(n => n.remove());
+        state.userDraw.marks.forEach(sq => {
+          const sqEl = boardEl.querySelector(`[data-sq="${sq}"]`);
+          if (!sqEl) return;
+          const mark = document.createElement("div");
+          mark.className = "sq-user-mark-layer";
+          sqEl.appendChild(mark);
+        });
+      }
+
+      function clearUserDraw(skipRender = false) {
+        const hadAny =
+          state.userDraw.marks.size > 0 ||
+          state.userDraw.arrows.size > 0 ||
+          !!state.userDraw.rightDrag;
+        state.userDraw.marks.clear();
+        state.userDraw.arrows.clear();
+        state.userDraw.rightDrag = null;
+        if (hadAny && !skipRender) {
+          applyUserSquareMarks();
+          renderArrows();
+        }
+      }
+
+      function renderArrows() {
+        const arrows = [];
+        if (state.drill.active) {
+          const item = state.drill.items[state.drill.index];
+          const rec = item ? state.moves[item.moveIndex] : null;
+          if (rec) {
+            const bestTarget = rec.bestMove || rec.move;
+            if (bestTarget && !item.solvedMove && state.drill.hintLevel >= 2) {
+              arrows.push({ from: bestTarget.from, to: bestTarget.to, color: "#f7c631", width: 17, opacity: 0.92 });
+            } else if (item.solvedMove) {
+              const v = item.variant;
+              const onFirstStep = !v || v.step === 1;
+              const wasSolvedError = (item.status === "clean" || item.status === "retry") && ERROR_CATS.has(rec.category);
+              if (onFirstStep && wasSolvedError && rec.move && moveKey(item.solvedMove) !== moveKey(rec.move)) {
+                arrows.push({ from: rec.move.from, to: rec.move.to, color: "#f7c631", width: 16, opacity: 0.92 });
+              }
+              if (state.drill.viewingGameMove) {
+                arrows.push({ from: item.solvedMove.from, to: item.solvedMove.to, color: "#96bc4b", width: 15, opacity: 0.85 });
+              } else if (state.showEngineArrow && state.engineResult && state.engineResult.bestMove) {
+                arrows.push({ from: state.engineResult.bestMove.from, to: state.engineResult.bestMove.to, color: "#4f9cf9", width: 17, opacity: 0.92 });
+              } else if (v && v.step < v.moves.length) {
+                const nextVarMv = v.moves[v.step].move;
+                arrows.push({ from: nextVarMv.from, to: nextVarMv.to, color: "#1baca6", width: 15, opacity: 0.85 });
+              } else if (onFirstStep && rec.bestMove && moveKey(item.solvedMove) !== moveKey(rec.bestMove)) {
+                arrows.push({ from: rec.bestMove.from, to: rec.bestMove.to, color: "#1baca6", width: 15, opacity: 0.78 });
+              }
+            }
+          }
+        } else if (state.showEngineArrow && state.engineResult && state.engineResult.bestMove) {
+          arrows.push({
+            from: state.engineResult.bestMove.from,
+            to: state.engineResult.bestMove.to,
+            color: "#4f9cf9",
+            width: 17,
+            opacity: 0.92
+          });
+        } else if (state.showArrow && !state.variant && state.currentPly > 0) {
+          const rec = state.moves[state.currentPly - 1];
+          if (rec && rec.bestMove && (rec.category === "blunder" || rec.category === "miss" || rec.category === "mistake" || rec.category === "inaccuracy")) {
+            arrows.push({
+              from: rec.bestMove.from,
+              to: rec.bestMove.to,
+              color: "#1baca6",
+              width: 16,
+              opacity: 0.88
+            });
+          } else if (rec && rec.bestMove && rec.move && moveKey(rec.bestMove) === moveKey(rec.move)) {
+            arrows.push({
+              from: rec.move.from,
+              to: rec.move.to,
+              color: "#96bc4b",
+              width: 15,
+              opacity: 0.65
+            });
+          }
+        } else if (state.showArrow && state.variant && state.variant.step < state.variant.moves.length) {
+          const nextMv = state.variant.moves[state.variant.step].move;
+          arrows.push({ from: nextMv.from, to: nextMv.to, color: "#1baca6", width: 15, opacity: 0.8 });
+        }
+
+        // Strzałki użytkownika (PPM przeciągnięcie) — zamień "#ff8a2a" na "#eb6150", jeśli wolisz czerwone
+        state.userDraw.arrows.forEach(a => {
+          arrows.push({ from: a.from, to: a.to, color: "#ff8a2a", width: 16, opacity: 0.88 });
+        });
+
+        // Podgląd strzałki w trakcie przeciągania PPM
+        const rd = state.userDraw.rightDrag;
+        if (rd && rd.fromSq >= 0 && rd.toSq >= 0 && rd.fromSq !== rd.toSq) {
+          arrows.push({ from: rd.fromSq, to: rd.toSq, color: "#ff8a2a", width: 16, opacity: 0.55 });
+        }
+
+        SharedUtils.renderSvgArrow(el("an-arrowLayer"), arrows, state.flipped);
       }
 
       function renderBoard() {
@@ -469,14 +599,24 @@ function persistGames() {
               } else if (item.variant) {
                 const st = item.variant.step;
                 if (st > 0) {
-                  lastMove = item.variant.moves[st - 1].move;
+                  const vMv = item.variant.moves[st - 1];
+                  lastMove = vMv.move;
                   if (st === 1) correctSq = lastMove.to;
+                  const cat = vMv.category || (st === 1 ? item.solvedCategory : null);
+                  if (cat) {
+                    badgeSq = lastMove.to;
+                    badgeCat = cat;
+                  }
                 } else if (item.moveIndex > 0) {
                   lastMove = state.moves[item.moveIndex - 1].move;
                 }
               } else {
                 lastMove = item.solvedMove;
                 correctSq = item.solvedMove.to;
+                if (item.solvedCategory) {
+                  badgeSq = lastMove.to;
+                  badgeCat = item.solvedCategory;
+                }
               }
             } else if (item.moveIndex > 0) {
               lastMove = state.moves[item.moveIndex - 1].move;
@@ -496,13 +636,34 @@ function persistGames() {
           }
         } else if (state.variant) {
           if (state.variant.step > 0) {
-            lastMove = state.variant.moves[state.variant.step - 1].move;
+            const vMv = state.variant.moves[state.variant.step - 1];
+            lastMove = vMv.move;
+            if (vMv.category) {
+              badgeSq = lastMove.to;
+              badgeCat = vMv.category;
+            }
           }
-        } else if (state.currentPly > 0) {
-          const rec = state.moves[state.currentPly - 1];
-          lastMove = rec.move;
-          badgeSq = rec.move.to;
-          badgeCat = rec.category;
+          selectedSq = state.reviewUi.selectedSq;
+          if (selectedSq !== -1) {
+            legalTargets = new Map();
+            pos.generateLegalMoves(false)
+              .filter(m => m.from === selectedSq)
+              .forEach(m => legalTargets.set(m.to, m));
+          }
+        } else {
+          if (state.currentPly > 0) {
+            const rec = state.moves[state.currentPly - 1];
+            lastMove = rec.move;
+            badgeSq = rec.move.to;
+            badgeCat = rec.category;
+          }
+          selectedSq = state.reviewUi.selectedSq;
+          if (selectedSq !== -1) {
+            legalTargets = new Map();
+            pos.generateLegalMoves(false)
+              .filter(m => m.from === selectedSq)
+              .forEach(m => legalTargets.set(m.to, m));
+          }
         }
 
         const checkSq = pos.inCheck(pos.turn) ? pos.kingSq[pos.turn] : -1;
@@ -517,8 +678,12 @@ function persistGames() {
           badgeSq,
           badgeHtml: badgeCat ? getBadgeHtml(badgeCat, true) : "",
           legalTargets,
-          setDataSq: state.drill.active
+          setDataSq: true
         });
+
+        applyUserSquareMarks();
+        renderArrows();
+      }
 
         // Rysowanie strzałek (trening / silnik na żywo / lepszy ruch)
         const arrows = [];
@@ -701,11 +866,19 @@ function persistGames() {
           const mv = step > 0 ? state.variant.moves[step - 1] : null;
           moveName.textContent = mv ? `Wariant: ${mv.label}` : `Początek wariantu`;
           catPill.style.display = "inline-flex";
-          catPill.style.background = "rgba(27, 172, 166, 0.25)";
-          catPill.style.color = "#8bf2ec";
-          catPill.textContent = "Linia silnika";
-          evalPill.textContent = formatEval(state.variant.evals[step] ?? 0, state.variant.mates[step] ?? null);
-          textEl.textContent = state.variant.note;
+          if (mv && mv.category) {
+            const cat = CATEGORIES[mv.category] || CATEGORIES.good;
+            catPill.style.background = cat.bg;
+            catPill.style.color = cat.color;
+            catPill.textContent = cat.label;
+          } else {
+            catPill.style.background = "rgba(27, 172, 166, 0.25)";
+            catPill.style.color = "#8bf2ec";
+            catPill.textContent = state.variant.isManual ? "Wariant własny" : "Linia silnika";
+          }
+          const ev = state.variant.evals[step];
+          evalPill.textContent = (ev === null || ev === undefined) ? "—" : formatEval(ev, state.variant.mates[step] ?? null);
+          textEl.textContent = (mv && mv.note) ? mv.note : state.variant.note;
           return;
         }
 
@@ -825,14 +998,22 @@ function persistGames() {
           banner.classList.add("active");
           el("an-variantBannerTitle").textContent = state.variant.title;
           el("an-variantBannerNote").textContent = state.variant.note;
-          el("an-movesPanelTitle").textContent = "Zapis wariantu (Silnik)";
+          el("an-movesPanelTitle").textContent = state.variant.isManual ? "Zapis wariantu (Własny)" : "Zapis wariantu (Silnik)";
           el("an-movesCountInfo").textContent = `${state.variant.moves.length} półruchów`;
+          const deepBtn = el("an-btnDeepenVariant");
+          if (deepBtn) deepBtn.style.display = state.variant.isManual ? "none" : "";
 
           const html = state.variant.moves.map((m, idx) => {
             const active = state.variant.step === idx + 1 ? "variant-step-active" : "";
+            const ev = state.variant.evals[idx + 1];
+            const evTxt = (ev === null || ev === undefined) ? "—" : formatEval(ev, state.variant.mates[idx + 1]);
+            const badgeHtml = m.category ? getBadgeHtml(m.category, false) : "";
             return `<button type="button" class="move-btn ${active}" data-var-step="${idx + 1}" style="margin-bottom:3px;">
               <span>${SharedUtils.escapeHtml(m.label)}</span>
-              <span style="font-size:10.5px; color:#8bf2ec;">${formatEval(state.variant.evals[idx + 1], state.variant.mates[idx + 1])}</span>
+              <span style="display:inline-flex; align-items:center; gap:5px;">
+                ${badgeHtml}
+                <span style="font-size:10.5px; color:#8bf2ec;">${evTxt}</span>
+              </span>
             </button>`;
           }).join("");
           listEl.innerHTML = html || `<div class="empty-moves-state">Brak dalszych ruchów w wariancie.</div>`;
@@ -934,6 +1115,14 @@ function persistGames() {
         el("an-engineStatus").textContent = "Gotowy";
         const runEngBtn = el("an-btnRunEngine");
         if (runEngBtn) runEngBtn.disabled = false;
+        const drillAnBtn = el("an-drillBtnAnalyze");
+        if (drillAnBtn) {
+          const item = state.drill.items[state.drill.index];
+          drillAnBtn.disabled = state.drill.active && (!item || item.status === "pending" || state.drill.viewingGameMove);
+          drillAnBtn.textContent = "🔍 Analizuj pozycję";
+        }
+        const drillEngSt = el("an-drillEngineStatus");
+        if (drillEngSt) drillEngSt.textContent = "";
       }
 
       function renderAll() {
@@ -958,22 +1147,30 @@ function persistGames() {
       }
 
       function goToPly(ply, playMoveSound = false) {
+        state.reviewUi.selectedSq = -1;
+        state.reviewUi.pendingPromo = null;
+        el("an-promoOverlay")?.classList.remove("open");
         if (state.variant) {
           const clamped = Math.max(0, Math.min(state.variant.moves.length, ply));
           if (clamped !== state.variant.step) {
+            clearUserDraw(true);
             state.variant.step = clamped;
             clearLiveEngineDisplay();
             if (playMoveSound && clamped > 0) {
               const mv = state.variant.moves[clamped - 1].move;
-              SharedUtils.playSound(mv.cap ? "capture" : "move", state.soundEnabled);
+              const pos = state.variant.positions[clamped];
+              const snd = pos.inCheck(pos.turn) ? "check" : (mv.cap ? "capture" : "move");
+              SharedUtils.playSound(snd, state.soundEnabled);
             }
             renderAll();
+            maybeAutoAnalyze();
           }
           return;
         }
         variantReqToken++;
         const clamped = Math.max(0, Math.min(state.moves.length, ply));
         const changed = clamped !== state.currentPly;
+        if (changed) clearUserDraw(true);
         state.currentPly = clamped;
         clearLiveEngineDisplay();
         if (changed && playMoveSound && clamped > 0) {
@@ -1060,6 +1257,8 @@ function persistGames() {
         const pref = rec.side === WHITE ? `${num}.` : `${num}...`;
         state.variant = {
           basePly: rec.ply,
+          startPly: rec.ply,
+          isManual: false,
           title: `Zamiast ${pref}${rec.san} → lepsze ${pref}${rec.bestSan}`,
           note: `Silnik proponował ${rec.bestSan}, co utrzymywało ocenę ok. ${formatEval(rec.evalBefore, rec.mateBefore ?? null)} zamiast ${formatEval(rec.evalAfter, rec.mateAfter)}.`,
           positions,
@@ -1083,6 +1282,9 @@ function persistGames() {
         if (!state.variant) return;
         const backPly = state.variant.basePly;
         state.variant = null;
+        state.reviewUi.selectedSq = -1;
+        state.reviewUi.pendingPromo = null;
+        clearUserDraw(true);
         clearLiveEngineDisplay();
         goToPly(backPly, false);
       }
@@ -1107,7 +1309,7 @@ function persistGames() {
           const sim = basePos.clone();
           for (let i = 0; i < res.pvMoves.length; i++) {
             const m = res.pvMoves[i];
-            const plyIdx = state.variant.basePly + i;
+            const plyIdx = (state.variant.startPly ?? state.variant.basePly) + i;
             const num = Math.floor((plyIdx - 1) / 2) + 1;
             const label = (sim.turn === WHITE ? `${num}. ` : `${num}... `) + res.pvSans[i];
             sim.makeMove(m);
@@ -1136,17 +1338,109 @@ function persistGames() {
         }
       }
 
+      const posSearchCache = new Map(); // klucz: `${hash}_${depth}`
+
+      async function searchCachedAsync(pos, depth, movetime) {
+        const key = `${pos.hash}_${depth}`;
+        if (posSearchCache.has(key)) return posSearchCache.get(key);
+        const res = await searchPositionAsync(pos, depth, movetime, { useRawDepth: true });
+        posSearchCache.set(key, res);
+        if (posSearchCache.size > 300) {
+          posSearchCache.delete(posSearchCache.keys().next().value);
+        }
+        return res;
+      }
+
+      async function classifyMoveTransitionAsync(posBefore, move, posAfter, uiDepth, precomputedAfter = null) {
+        const spec = getEngineSearchSpec(Math.max(1, uiDepth || 3));
+        const beforeRes = await searchCachedAsync(posBefore, spec.depth, spec.movetime);
+        const afterRes = precomputedAfter || await searchCachedAsync(posAfter, spec.depth, spec.movetime);
+        const san = posBefore.moveToSan(move);
+        const sacInfo = detectMaterialSacrifice(posBefore, move, posAfter);
+
+        const probeRec = {
+          side: posBefore.turn,
+          san,
+          move,
+          evalBefore: beforeRes.scoreWhite,
+          mateBefore: beforeRes.mateIn ?? null,
+          evalAfter: afterRes.scoreWhite,
+          mateAfter: afterRes.mateIn ?? null,
+          bestMove: beforeRes.bestMove,
+          bestSan: beforeRes.bestSan,
+          pvMoves: beforeRes.pvMoves,
+          pvSans: beforeRes.pvSans,
+          onlyMoveGap: beforeRes.onlyMoveGap || 0,
+          wpLoss: 0,
+          onlyMoveWpGap: 0
+        };
+
+        let cls = classifyMove(probeRec, false, sacInfo, null);
+        const playedSameAsBest = beforeRes.bestMove && moveKey(move) === moveKey(beforeRes.bestMove);
+        const needsVerify =
+          spec.verifyDepth > spec.depth && (
+            (playedSameAsBest && Math.abs(afterRes.scoreWhite - beforeRes.scoreWhite) > 180) ||
+            cls.category === "blunder" ||
+            cls.category === "miss" ||
+            cls.category === "brilliant" ||
+            cls.category === "great"
+          );
+
+        if (needsVerify) {
+          const vBefore = await searchCachedAsync(posBefore, spec.verifyDepth, spec.verifyTime);
+          const vAfter = await searchCachedAsync(posAfter, spec.verifyDepth, spec.verifyTime);
+          probeRec.evalBefore = vBefore.scoreWhite;
+          probeRec.mateBefore = vBefore.mateIn ?? null;
+          probeRec.evalAfter = vAfter.scoreWhite;
+          probeRec.mateAfter = vAfter.mateIn ?? null;
+          probeRec.bestMove = vBefore.bestMove;
+          probeRec.bestSan = vBefore.bestSan;
+          probeRec.pvMoves = vBefore.pvMoves;
+          probeRec.pvSans = vBefore.pvSans;
+          probeRec.onlyMoveGap = vBefore.onlyMoveGap || 0;
+          cls = classifyMove(probeRec, false, sacInfo, null);
+        }
+
+        return {
+          category: cls.category,
+          accuracy: cls.accuracy,
+          cpLoss: cls.cpLoss || 0,
+          wpLoss: probeRec.wpLoss || 0,
+          evalBefore: probeRec.evalBefore,
+          mateBefore: probeRec.mateBefore,
+          evalAfter: probeRec.evalAfter,
+          mateAfter: probeRec.mateAfter,
+          bestMove: probeRec.bestMove,
+          bestSan: probeRec.bestSan,
+          pvMoves: probeRec.pvMoves,
+          pvSans: probeRec.pvSans,
+          onlyMoveGap: probeRec.onlyMoveGap,
+          note: buildMoveNote(probeRec, cls.category),
+          depth: uiDepth
+        };
+      }
+
       async function runLiveEngine() {
+        if (state.drill.active) {
+          const item = state.drill.items[state.drill.index];
+          if (!item || item.status === "pending" || !item.solvedMove || state.drill.viewingGameMove) return;
+        }
         const pos = getCurrentPosition();
         const startHash = pos.hash;
         const depth = parseInt(el("an-engineDepth").value, 10) || 4;
         const btn = el("an-btnRunEngine");
+        const drillBtn = el("an-drillBtnAnalyze");
+        const drillEngSt = el("an-drillEngineStatus");
         const myReq = ++engineReqToken;
 
-        btn.disabled = true;
-        el("an-engineStatus").textContent = StockfishEngine.ready
-          ? `Analizuję (głęb. ${depth})...`
-          : "Ładuję Stockfisha...";
+        if (btn) btn.disabled = true;
+        if (drillBtn) {
+          drillBtn.disabled = true;
+          drillBtn.textContent = "⏳ Analizuję...";
+        }
+        const loadingMsg = StockfishEngine.ready ? `Analizuję (głęb. ${depth})...` : "Ładuję Stockfisha...";
+        el("an-engineStatus").textContent = loadingMsg;
+        if (drillEngSt) drillEngSt.textContent = loadingMsg;
 
         try {
           const liveSpec = getEngineSearchSpec(depth);
@@ -1156,7 +1450,9 @@ function persistGames() {
           }
           state.engineResult = res;
           state.showEngineArrow = true;
-          el("an-engineStatus").textContent = `Głęb. ${res.depth} • ${res.elapsedMs} ms`;
+          const statusTxt = `Głęb. ${res.depth} • ${res.elapsedMs} ms`;
+          el("an-engineStatus").textContent = statusTxt;
+          if (drillEngSt) drillEngSt.textContent = statusTxt;
           el("an-engineOutput").style.display = "flex";
           el("an-btnEngineArrow").style.display = "inline-flex";
           el("an-btnEngineArrow").classList.add("active");
@@ -1182,23 +1478,83 @@ function persistGames() {
             opRow.innerHTML = "";
           }
 
+          // Klasyfikacja ostatniego ruchu w wariancie lub treningu
+          if (!state.drill.active && state.variant && state.variant.step > 0) {
+            const st = state.variant.step;
+            const vMv = state.variant.moves[st - 1];
+            const posBefore = state.variant.positions[st - 1];
+            if (vMv && posBefore && (vMv.analysisDepth || 0) < depth) {
+              const clsInfo = await classifyMoveTransitionAsync(posBefore, vMv.move, pos, depth, res);
+              if (myReq !== engineReqToken || getCurrentPosition().hash !== startHash) return;
+              vMv.category = clsInfo.category;
+              vMv.note = clsInfo.note;
+              vMv.analysisDepth = depth;
+              state.variant.evals[st] = clsInfo.evalAfter;
+              state.variant.mates[st] = clsInfo.mateAfter;
+              if (state.variant.evals[st - 1] === null || state.variant.evals[st - 1] === undefined) {
+                state.variant.evals[st - 1] = clsInfo.evalBefore;
+                state.variant.mates[st - 1] = clsInfo.mateBefore;
+              }
+              renderCommentCard();
+              renderMoveList();
+            }
+          } else if (state.drill.active) {
+            const item = state.drill.items[state.drill.index];
+            if (item && item.solvedMove && !state.drill.viewingGameMove) {
+              const v = item.variant;
+              const st = v ? v.step : 1;
+              if (v && st > 0) {
+                const vMv = v.moves[st - 1];
+                const posBefore = v.positions[st - 1];
+                if (vMv && posBefore && !vMv.preserveBook && (vMv.analysisDepth || 0) < depth) {
+                  const clsInfo = await classifyMoveTransitionAsync(posBefore, vMv.move, pos, depth, res);
+                  if (myReq !== engineReqToken || getCurrentPosition().hash !== startHash) return;
+                  vMv.category = clsInfo.category;
+                  vMv.analysisDepth = depth;
+                  v.evals[st] = clsInfo.evalAfter;
+                  v.mates[st] = clsInfo.mateAfter;
+                  if (st === 1) {
+                    item.solvedCategory = clsInfo.category;
+                    item.solvedEval = clsInfo.evalAfter;
+                    item.solvedMate = clsInfo.mateAfter;
+                  }
+                  renderDrillPanel();
+                }
+              } else if (!v) {
+                const posBefore = state.positions[item.moveIndex];
+                const clsInfo = await classifyMoveTransitionAsync(posBefore, item.solvedMove, pos, depth, res);
+                if (myReq !== engineReqToken || getCurrentPosition().hash !== startHash) return;
+                item.solvedCategory = clsInfo.category;
+                item.solvedEval = clsInfo.evalAfter;
+                item.solvedMate = clsInfo.mateAfter;
+                renderDrillPanel();
+              }
+            }
+          }
+
           renderEvalBar();
           renderBoard();
         } catch (err) {
           if (myReq === engineReqToken) {
             el("an-engineStatus").textContent = "Błąd silnika";
+            if (drillEngSt) drillEngSt.textContent = "Błąd silnika";
             SharedUtils.showToast(err.message);
           }
         } finally {
           if (myReq === engineReqToken) {
-            btn.disabled = false;
+            if (btn) btn.disabled = false;
+            if (drillBtn) {
+              const curItem = state.drill.items[state.drill.index];
+              drillBtn.disabled = state.drill.active && (!curItem || curItem.status === "pending" || state.drill.viewingGameMove);
+              drillBtn.textContent = "🔍 Analizuj pozycję";
+            }
             if (getCurrentPosition().hash !== startHash) {
               el("an-engineStatus").textContent = "Gotowy";
+              if (drillEngSt) drillEngSt.textContent = "";
             }
           }
         }
       }
-
       // --- PARSER PGN I ANALIZA PARTII ---
       function parsePgnText(raw) {
         const headers = { White: "Białe", Black: "Czarne", Result: "*", Event: "" };
@@ -1790,6 +2146,10 @@ function persistGames() {
           state.moves = analyzedMoves;
           state.currentPly = 0;
           state.variant = null;
+          posSearchCache.clear();
+          state.reviewUi.selectedSq = -1;
+          state.reviewUi.pendingPromo = null;
+          clearUserDraw(true);
           state.currentDepth = depth;
           state.drill.active = false;
           state.drill.pendingPromo = null;
@@ -1962,6 +2322,10 @@ function persistGames() {
         state.currentDepth = null;
         state.currentPly = 0;
         state.variant = null;
+        posSearchCache.clear();
+        state.reviewUi.selectedSq = -1;
+        state.reviewUi.pendingPromo = null;
+        clearUserDraw(true);
         state.drill.active = false;
         state.drill.pendingPromo = null;
         el("an-promoOverlay").classList.remove("open");
@@ -2077,6 +2441,8 @@ function persistGames() {
         const wasViewingGame = state.drill.viewingGameMove;
         state.drill.viewingGameMove = false;
         if (clamped !== item.variant.step || wasViewingGame) {
+          clearUserDraw(true);
+          clearLiveEngineDisplay();
           item.variant.step = clamped;
           if (playMoveSound && clamped > 0) {
             const mv = item.variant.moves[clamped - 1].move;
@@ -2085,6 +2451,7 @@ function persistGames() {
             SharedUtils.playSound(snd, state.soundEnabled);
           }
           renderAll();
+          maybeAutoAnalyze();
         }
       }
 
@@ -2180,6 +2547,9 @@ function persistGames() {
         variantReqToken++;
         cancelDrillPending();
         state.variant = null;
+        state.reviewUi.selectedSq = -1;
+        state.reviewUi.pendingPromo = null;
+        clearUserDraw(true);
         clearLiveEngineDisplay();
 
         state.drill.active = true;
@@ -2205,6 +2575,9 @@ function persistGames() {
         state.drill.active = false;
         state.drill.viewingGameMove = false;
         state.drill.pendingPromo = null;
+        state.reviewUi.selectedSq = -1;
+        state.reviewUi.pendingPromo = null;
+        clearUserDraw(true);
         el("an-promoOverlay").classList.remove("open");
         goToPly(targetPly, false);
       }
@@ -2217,6 +2590,8 @@ function persistGames() {
         const nextVal = forceVal === null ? !state.drill.viewingGameMove : !!forceVal;
         if (nextVal === state.drill.viewingGameMove) return;
         state.drill.viewingGameMove = nextVal;
+        clearUserDraw(true);
+        clearLiveEngineDisplay();
         const mv = nextVal
           ? rec.move
           : (item.variant && item.variant.step > 0 ? item.variant.moves[item.variant.step - 1].move : item.solvedMove);
@@ -2227,6 +2602,8 @@ function persistGames() {
       function loadDrillItem(idx) {
         cancelDrillDrag();
         cancelDrillPending();
+        clearUserDraw(true);
+        clearLiveEngineDisplay();
         const items = state.drill.items;
         state.drill.selectedSq = -1;
         state.drill.correctSq = -1;
@@ -2363,6 +2740,13 @@ function persistGames() {
             item.solvedEval = solvedEval;
             item.solvedMate = solvedMate;
             item.variant = builtVariant;
+            const confirmedGoodGameMove = playedKey === gameKey && GOOD_CATS.has(rec.category);
+            item.solvedCategory = confirmedGoodGameMove ? rec.category : null;
+            if (confirmedGoodGameMove && builtVariant.moves[0]) {
+              builtVariant.moves[0].category = rec.category;
+              builtVariant.moves[0].preserveBook = rec.category === "book";
+            }
+            clearUserDraw(true);
             state.drill.selectedSq = -1;
             state.drill.wrongSq = -1;
             state.drill.correctSq = move.to;
@@ -2386,6 +2770,7 @@ function persistGames() {
             };
           }
           renderAll();
+          if (accepted) maybeAutoAnalyze();
         } catch (err) {
           if (myReq === drillReqToken) SharedUtils.showToast(`Błąd silnika: ${err.message}`);
         } finally {
@@ -2446,6 +2831,8 @@ function persistGames() {
           item.solvedEval = rec.evalBefore ?? 0;
           item.solvedMate = rec.mateBefore ?? null;
           item.variant = builtVariant;
+          item.solvedCategory = null;
+          clearUserDraw(true);
           state.drill.selectedSq = -1;
           state.drill.wrongSq = -1;
           state.drill.hintLevel = 0;
@@ -2458,6 +2845,7 @@ function persistGames() {
             actions: []
           };
           renderAll();
+          maybeAutoAnalyze();
         } catch (err) {
           if (myReq === drillReqToken) SharedUtils.showToast(`Błąd silnika: ${err.message}`);
         } finally {
@@ -2466,10 +2854,10 @@ function persistGames() {
       }
 
       function cancelDrillDrag() {
-        if (state.drill.drag) {
-          state.drill.drag = null;
-          el("tr-dragGhost").style.display = "none";
-        }
+        state.drill.drag = null;
+        state.reviewUi.drag = null;
+        el("tr-dragGhost").style.display = "none";
+        el("an-chessboard")?.querySelectorAll(".dragging-origin").forEach(n => n.classList.remove("dragging-origin"));
       }
 
       function getDrillSquareFromPoint(clientX, clientY) {
@@ -2512,9 +2900,155 @@ function persistGames() {
         return true;
       }
 
+      function commitReviewMove(move) {
+        stopAutoplay();
+        variantReqToken++;
+        state.reviewUi.selectedSq = -1;
+        clearUserDraw(true);
+
+        // Zgodny z kolejnym ruchem partii głównej -> po prostu przejdź dalej
+        if (!state.variant && state.currentPly < state.moves.length) {
+          const nextRec = state.moves[state.currentPly];
+          if (nextRec && nextRec.move && moveKey(nextRec.move) === moveKey(move)) {
+            goToPly(state.currentPly + 1, true);
+            return;
+          }
+        }
+
+        const posBefore = getCurrentPosition().clone();
+        const legal = posBefore.generateLegalMoves(false);
+        const san = posBefore.moveToSan(move, legal);
+        const posAfter = posBefore.clone();
+        posAfter.makeMove(move);
+
+        if (!state.variant) {
+          const startPly = state.currentPly + 1;
+          const num = Math.floor((startPly - 1) / 2) + 1;
+          const label = (posBefore.turn === WHITE ? `${num}. ` : `${num}... `) + san;
+          const prevEval = state.currentPly > 0 ? state.moves[state.currentPly - 1].evalAfter : 30;
+          const prevMate = state.currentPly > 0 ? (state.moves[state.currentPly - 1].mateAfter ?? null) : null;
+
+          state.variant = {
+            basePly: state.currentPly,
+            startPly,
+            isManual: true,
+            title: `Wariant własny (od ruchu ${num}${posBefore.turn === WHITE ? "." : "..."})`,
+            note: "Możesz ruszać figurami obu stron. Kliknij „Analizuj pozycję” lub włącz Auto-analizę, aby zobaczyć ikonki klasyfikacji.",
+            positions: [posBefore, posAfter],
+            moves: [{ move, san, label, category: null, note: null, analysisDepth: 0 }],
+            evals: [prevEval, null],
+            mates: [prevMate, null],
+            step: 1
+          };
+        } else {
+          const v = state.variant;
+          const st = v.step;
+          v.positions = v.positions.slice(0, st + 1);
+          v.moves = v.moves.slice(0, st);
+          v.evals = v.evals.slice(0, st + 1);
+          v.mates = v.mates.slice(0, st + 1);
+
+          const baseStartPly = v.startPly ?? v.basePly;
+          const plyIdx = baseStartPly + st;
+          const num = Math.floor((plyIdx - 1) / 2) + 1;
+          const label = (posBefore.turn === WHITE ? `${num}. ` : `${num}... `) + san;
+
+          v.positions.push(posAfter);
+          v.moves.push({ move, san, label, category: null, note: null, analysisDepth: 0 });
+          v.evals.push(null);
+          v.mates.push(null);
+          v.step = v.moves.length;
+        }
+
+        clearLiveEngineDisplay();
+        const snd = posAfter.inCheck(posAfter.turn) ? "check" : (move.cap ? "capture" : "move");
+        SharedUtils.playSound(snd, state.soundEnabled);
+        renderAll();
+        maybeAutoAnalyze();
+      }
+
+      function tryCommitReviewSquareMove(fromSq, toSq) {
+        const pos = getCurrentPosition();
+        const legal = pos.generateLegalMoves(false).filter(m => m.from === fromSq && m.to === toSq);
+        if (legal.length === 0) return false;
+        if (legal.length > 1 && legal[0].promo) {
+          state.reviewUi.pendingPromo = legal;
+          const box = el("an-promoChoices");
+          box.innerHTML = "";
+          [QUEEN, ROOK, BISHOP, KNIGHT].forEach(pt => {
+            const mv = legal.find(m => m.promo === pt);
+            if (!mv) return;
+            const btn = document.createElement("button");
+            btn.type = "button";
+            btn.className = "promo-btn";
+            btn.innerHTML = PIECE_SVGS[makePiece(pos.turn, pt)];
+            btn.addEventListener("click", () => {
+              el("an-promoOverlay").classList.remove("open");
+              state.reviewUi.pendingPromo = null;
+              commitReviewMove(mv);
+            });
+            box.appendChild(btn);
+          });
+          el("an-promoOverlay").classList.add("open");
+          return true;
+        }
+        commitReviewMove(legal[0]);
+        return true;
+      }
+
       function onDrillPointerDown(e) {
+        if (state.drill.pendingPromo || state.reviewUi.pendingPromo) return;
+
+        // PPM: rysowanie strzałek (przeciągnięcie) i czerwonych pól (kliknięcie)
+        if (e.button === 2) {
+          e.preventDefault();
+          cancelDrillDrag();
+          const sq = getDrillSquareFromPoint(e.clientX, e.clientY);
+          if (sq < 0) return;
+          state.userDraw.rightDrag = { fromSq: sq, toSq: sq };
+          return;
+        }
+
         if (e.button !== undefined && e.button !== 0) return;
-        if (!state.drill.active || state.drill.pendingPromo) return;
+
+        // LPM: wyczyść narysowane adnotacje użytkownika
+        clearUserDraw(false);
+
+        // Przegląd partii i warianty (obie strony)
+        if (!state.drill.active) {
+          if (state.analyzing) return;
+          const sq = getDrillSquareFromPoint(e.clientX, e.clientY);
+          if (sq < 0) return;
+
+          if (state.reviewUi.selectedSq !== -1 && state.reviewUi.selectedSq !== sq) {
+            if (tryCommitReviewSquareMove(state.reviewUi.selectedSq, sq)) return;
+          }
+
+          const pos = getCurrentPosition();
+          const pc = pos.board[sq];
+          if (!pc || pieceColor(pc) !== pos.turn) {
+            state.reviewUi.selectedSq = -1;
+            renderBoard();
+            return;
+          }
+
+          const wasAlreadySelected = state.reviewUi.selectedSq === sq;
+          state.reviewUi.selectedSq = sq;
+          const rect = el("an-chessboard").getBoundingClientRect();
+          state.reviewUi.drag = {
+            fromSq: sq,
+            piece: pc,
+            startX: e.clientX,
+            startY: e.clientY,
+            dragging: false,
+            wasAlreadySelected,
+            sqSize: rect.width / 8
+          };
+          renderBoard();
+          return;
+        }
+
+        // Tryb treningu poprawy ruchów
         const item = state.drill.items[state.drill.index];
         if (item && item.status !== "pending" && item.solvedMove) {
           const rec = state.moves[item.moveIndex];
@@ -2565,7 +3099,16 @@ function persistGames() {
       }
 
       function onDrillPointerMove(e) {
-        const d = state.drill.drag;
+        if (state.userDraw.rightDrag) {
+          const hoverSq = getDrillSquareFromPoint(e.clientX, e.clientY);
+          if (hoverSq !== state.userDraw.rightDrag.toSq) {
+            state.userDraw.rightDrag.toSq = hoverSq;
+            renderArrows();
+          }
+          return;
+        }
+
+        const d = state.drill.drag || state.reviewUi.drag;
         if (!d) return;
         const dist = Math.hypot(e.clientX - d.startX, e.clientY - d.startY);
         const ghost = el("tr-dragGhost");
@@ -2585,23 +3128,50 @@ function persistGames() {
       }
 
       function onDrillPointerUp(e) {
-        const d = state.drill.drag;
-        if (!d) return;
-        state.drill.drag = null;
-        el("tr-dragGhost").style.display = "none";
+        const rd = state.userDraw.rightDrag;
+        if (rd && (e.type === "pointercancel" || e.button === undefined || e.button === 2)) {
+          state.userDraw.rightDrag = null;
+          if (e.type !== "pointercancel") {
+            const dropSq = getDrillSquareFromPoint(e.clientX, e.clientY);
+            if (dropSq >= 0) {
+              if (dropSq === rd.fromSq) {
+                if (state.userDraw.marks.has(dropSq)) state.userDraw.marks.delete(dropSq);
+                else state.userDraw.marks.add(dropSq);
+              } else {
+                const key = `${rd.fromSq}-${dropSq}`;
+                if (state.userDraw.arrows.has(key)) state.userDraw.arrows.delete(key);
+                else state.userDraw.arrows.set(key, { from: rd.fromSq, to: dropSq });
+              }
+            }
+          }
+          applyUserSquareMarks();
+          renderArrows();
+          return;
+        }
 
+        if (e.type !== "pointercancel" && e.button !== undefined && e.button !== 0) return;
+
+        const isDrillDrag = !!state.drill.drag;
+        const ui = isDrillDrag ? state.drill : (state.reviewUi.drag ? state.reviewUi : null);
+        if (!ui) return;
+        const d = ui.drag;
+        ui.drag = null;
+        el("tr-dragGhost").style.display = "none";
+        el("an-chessboard").querySelectorAll(".dragging-origin").forEach(n => n.classList.remove("dragging-origin"));
+
+        const tryMove = isDrillDrag ? tryCommitDrillSquareMove : tryCommitReviewSquareMove;
         if (d.dragging) {
           const dropSq = getDrillSquareFromPoint(e.clientX, e.clientY);
           if (dropSq >= 0 && dropSq !== d.fromSq) {
-            if (!tryCommitDrillSquareMove(d.fromSq, dropSq)) {
-              state.drill.selectedSq = -1;
+            if (!tryMove(d.fromSq, dropSq)) {
+              ui.selectedSq = -1;
               renderBoard();
             }
           } else {
             renderBoard();
           }
         } else if (d.wasAlreadySelected) {
-          state.drill.selectedSq = -1;
+          ui.selectedSq = -1;
           renderBoard();
         }
       }
@@ -2630,6 +3200,10 @@ function persistGames() {
 
         const item = d.items[d.index];
         const ctxEl = el("an-drillContext");
+        const drillAnBtn = el("an-drillBtnAnalyze");
+        if (drillAnBtn) {
+          drillAnBtn.disabled = !item || item.status === "pending" || d.viewingGameMove;
+        }
         if (item) {
           const rec = state.moves[item.moveIndex];
           const num = Math.floor((rec.ply - 1) / 2) + 1;
@@ -2678,6 +3252,10 @@ function persistGames() {
         el("an-drillHint").disabled = !canSolve || d.hintLevel >= 2;
         el("an-drillHint").textContent = (canSolve && d.hintLevel === 1) ? "💡 Pokaż strzałkę" : "💡 Podpowiedź";
         el("an-drillReveal").disabled = !canSolve;
+        const drillAnBtn = el("an-drillBtnAnalyze");
+        if (drillAnBtn) {
+          drillAnBtn.disabled = !item || item.status === "pending" || d.viewingGameMove;
+        }
 
         const varBox = el("an-drillVariantBox");
         if (item && item.status !== "pending" && item.variant && item.variant.moves.length > 0) {
@@ -2685,7 +3263,10 @@ function persistGames() {
           const rec = state.moves[item.moveIndex];
           varBox.classList.add("show");
           el("an-drillVarTitle").textContent = v.title;
-          el("an-drillVarMeta").textContent = `Krok ${v.step}/${v.moves.length} • ${formatEval(v.evals[v.step] ?? 0, v.mates[v.step] ?? null)}`;
+          const curMv = (!d.viewingGameMove && v.step > 0) ? v.moves[v.step - 1] : null;
+          const curCatKey = curMv ? (curMv.category || (v.step === 1 ? item.solvedCategory : null)) : null;
+          const curCatTxt = curCatKey && CATEGORIES[curCatKey] ? ` • ${CATEGORIES[curCatKey].label}` : "";
+          el("an-drillVarMeta").textContent = `Krok ${v.step}/${v.moves.length} • ${formatEval(v.evals[v.step] ?? 0, v.mates[v.step] ?? null)}${curCatTxt}`;
 
           const canSwitch = !!(rec && rec.bestMove && item.solvedMove && moveKey(rec.bestMove) !== moveKey(item.solvedMove));
           const swBtn = el("an-drillVarSwitch");
@@ -2694,7 +3275,9 @@ function persistGames() {
 
           el("an-drillVarMoves").innerHTML = v.moves.map((m, idx) => {
             const active = !d.viewingGameMove && v.step === idx + 1 ? "active" : "";
-            return `<button type="button" class="dv-chip ${active}" data-drill-var-step="${idx + 1}">${SharedUtils.escapeHtml(m.label)}</button>`;
+            const catKey = m.category || (idx === 0 ? item.solvedCategory : null);
+            const badgeHtml = catKey ? getBadgeHtml(catKey, false) : "";
+            return `<button type="button" class="dv-chip ${active}" data-drill-var-step="${idx + 1}"><span>${SharedUtils.escapeHtml(m.label)}</span>${badgeHtml}</button>`;
           }).join("");
 
           el("an-drillVarStart").disabled = !d.viewingGameMove && v.step <= 0;
@@ -2849,13 +3432,17 @@ function persistGames() {
         el("an-btnStartDrill").addEventListener("click", () => startDrill(state.userSide, "errors"));
         el("an-btnExitDrill").addEventListener("click", exitDrill);
         el("an-chessboard").addEventListener("pointerdown", onDrillPointerDown);
+        el("an-chessboard").addEventListener("contextmenu", (e) => e.preventDefault());
         window.addEventListener("pointermove", onDrillPointerMove);
         window.addEventListener("pointerup", onDrillPointerUp);
         window.addEventListener("pointercancel", onDrillPointerUp);
         el("an-promoOverlay").addEventListener("click", (e) => {
           if (e.target === el("an-promoOverlay")) {
+            el("an-promoOverlay").addEventListener("click", (e) => {
+          if (e.target === el("an-promoOverlay")) {
             el("an-promoOverlay").classList.remove("open");
             state.drill.pendingPromo = null;
+            state.reviewUi.pendingPromo = null;
           }
         });
 
@@ -2921,6 +3508,8 @@ function persistGames() {
             if (state.drill.pendingPromo) {
               el("an-promoOverlay").classList.remove("open");
               state.drill.pendingPromo = null;
+            } else if (state.userDraw.marks.size > 0 || state.userDraw.arrows.size > 0) {
+              clearUserDraw(false);
             } else {
               exitDrill();
             }
@@ -2930,6 +3519,18 @@ function persistGames() {
           if (e.key === "ArrowRight") { e.preventDefault(); loadDrillItem(state.drill.index + 1); return; }
           if (e.key === "Home") { e.preventDefault(); loadDrillItem(0); return; }
           if (e.key === "End") { e.preventDefault(); loadDrillItem(state.drill.items.length - 1); return; }
+          return;
+        }
+        if (e.key === "Escape") {
+          if (state.reviewUi.pendingPromo) {
+            el("an-promoOverlay").classList.remove("open");
+            state.reviewUi.pendingPromo = null;
+          } else if (state.userDraw.marks.size > 0 || state.userDraw.arrows.size > 0) {
+            clearUserDraw(false);
+          } else if (state.reviewUi.selectedSq !== -1) {
+            state.reviewUi.selectedSq = -1;
+            renderBoard();
+          }
           return;
         }
         if (e.key === "ArrowLeft") { e.preventDefault(); stopAutoplay(); goToPly((state.variant ? state.variant.step : state.currentPly) - 1, true); }
@@ -3124,8 +3725,68 @@ function persistGames() {
         return null;
       }
 
+      function ensureAnalyzeButtonsMounted() {
+        const runBtn = el("an-btnRunEngine");
+        if (runBtn && !el("an-btnAutoAnalyze")) {
+          const autoBtn = document.createElement("button");
+          autoBtn.type = "button";
+          autoBtn.id = "an-btnAutoAnalyze";
+          autoBtn.className = "btn btn-toggle-blue";
+          autoBtn.title = "Automatycznie analizuj i klasyfikuj każdy wykonany ruch";
+          autoBtn.addEventListener("click", toggleAutoAnalyze);
+          runBtn.insertAdjacentElement("afterend", autoBtn);
+        }
+
+        const varBox = el("an-drillVariantBox");
+        if (varBox && !el("an-drillEngineBar")) {
+          const bar = document.createElement("div");
+          bar.id = "an-drillEngineBar";
+          bar.className = "drill-engine-bar";
+          bar.innerHTML = `
+            <button type="button" class="btn btn-engine" id="an-drillBtnAnalyze" style="min-height:28px; font-size:11.5px;">🔍 Analizuj pozycję</button>
+            <button type="button" class="btn btn-toggle-blue" id="an-drillBtnAuto" style="min-height:28px; font-size:11.5px;">⚡ Auto: OFF</button>
+            <span id="an-drillEngineStatus" class="drill-engine-status"></span>
+          `;
+          varBox.insertAdjacentElement("beforebegin", bar);
+          el("an-drillBtnAnalyze").addEventListener("click", runLiveEngine);
+          el("an-drillBtnAuto").addEventListener("click", toggleAutoAnalyze);
+        }
+        updateAutoAnalyzeButtons();
+      }
+
+      function updateAutoAnalyzeButtons() {
+        ["an-btnAutoAnalyze", "an-drillBtnAuto"].forEach(id => {
+          const btn = el(id);
+          if (!btn) return;
+          btn.classList.toggle("active", state.autoAnalyze);
+          btn.setAttribute("aria-pressed", String(state.autoAnalyze));
+          btn.textContent = state.autoAnalyze ? "⚡ Auto: ON" : "⚡ Auto: OFF";
+        });
+      }
+
+      function toggleAutoAnalyze() {
+        state.autoAnalyze = !state.autoAnalyze;
+        try { localStorage.setItem("chess_hub_auto_analyze_v1", state.autoAnalyze ? "1" : "0"); } catch (_) {}
+        updateAutoAnalyzeButtons();
+        if (state.autoAnalyze) maybeAutoAnalyze();
+      }
+
+      function maybeAutoAnalyze() {
+        if (!state.autoAnalyze) return;
+        if (state.drill.active) {
+          const item = state.drill.items[state.drill.index];
+          if (!item || item.status === "pending" || !item.solvedMove || state.drill.viewingGameMove) return;
+          runLiveEngine();
+          return;
+        }
+        if (state.variant && state.variant.step > 0) {
+          runLiveEngine();
+        }
+      }
+
       function init() {
         bindEvents();
+        ensureAnalyzeButtonsMounted();
         renderAll();
       }
 
