@@ -998,7 +998,15 @@ function getOrderedOpenings(sourceList) {
     const repList = el("tr-repertoireList");
     const targetBtn = repList?.querySelector(`[data-pick-op="${escId}"]`)
       || repList?.querySelector(`[data-toggle-family="${escKey}"]`);
-    if (targetBtn) targetBtn.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    if (repList && targetBtn && repList.scrollHeight > repList.clientHeight) {
+      const btnRect = targetBtn.getBoundingClientRect();
+      const listRect = repList.getBoundingClientRect();
+      if (btnRect.top < listRect.top) {
+        repList.scrollTop -= (listRect.top - btnRect.top) + 4;
+      } else if (btnRect.bottom > listRect.bottom) {
+        repList.scrollTop += (btnRect.bottom - listRect.bottom) + 4;
+      }
+    }
   }
   
   function pickRandomOpening() {
