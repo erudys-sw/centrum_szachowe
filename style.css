@@ -2257,17 +2257,24 @@ button.vc-crumb:hover {
 }
 
 @media (min-width: 981px) {
-  #trainerView .right-column {
+  #trainerView .right-column,
+  #analysisView .right-column {
     overflow-y: auto;
     padding-right: 2px;
+    padding-bottom: 6px;
+    scrollbar-width: thin;
+    scrollbar-color: #47443e #161512;
   }
-  #trainerView .right-column::-webkit-scrollbar {
+  #trainerView .right-column::-webkit-scrollbar,
+  #analysisView .right-column::-webkit-scrollbar {
     width: 6px;
   }
-  #trainerView .right-column::-webkit-scrollbar-track {
+  #trainerView .right-column::-webkit-scrollbar-track,
+  #analysisView .right-column::-webkit-scrollbar-track {
     background: #161512;
   }
-  #trainerView .right-column::-webkit-scrollbar-thumb {
+  #trainerView .right-column::-webkit-scrollbar-thumb,
+  #analysisView .right-column::-webkit-scrollbar-thumb {
     background: #47443e;
     border-radius: 999px;
   }
@@ -2278,14 +2285,13 @@ button.vc-crumb:hover {
   #trainerView .repertoire-list {
     min-height: 130px;
   }
-.vp-diff-dots {
-  gap: 2px;
-  margin-left: 1px;
-}
-.vp-diff-dots .exp-diff-dot {
-  width: 6px;
-  height: 6px;
-}
+  #analysisView .moves-panel {
+    flex: 1 0 300px;
+    min-height: 300px;
+  }
+  #analysisView .move-list-container {
+    min-height: 140px;
+  }
 }
 
 /* =====================================================================
