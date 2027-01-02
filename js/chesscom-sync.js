@@ -123,6 +123,7 @@ const ChessComSync = (() => {
     try {
       const res = await fetch(url, {
         method: "GET",
+        cache: "no-cache",
         headers: { Accept: "application/json" },
         signal: ctrl ? ctrl.signal : undefined
       });
@@ -321,27 +322,42 @@ const ChessComSync = (() => {
       if (token !== state.syncToken) return;
 
       let recentGames = [];
+      const now = new Date();
+      const curYear = now.getUTCFullYear();
+      const curMonth = String(now.getUTCMonth() + 1).padStart(2, "0");
+      const currentMonthUrl = `https://api.chess.com/pub/player/${encoded}/games/${curYear}/${curMonth}`;
+
       const archives = archivesRaw && Array.isArray(archivesRaw.archives) ? archivesRaw.archives : [];
-      const latestUrls = archives.slice().reverse().slice(0, MAX_ARCHIVE_MONTHS);
+      const seenUrls = new Set();
+      const latestUrls = [currentMonthUrl, ...archives.slice(-2).reverse()].filter(u => {
+        const key = String(u || "").toLowerCase().replace(/\/+$/, "");
+        if (!key || seenUrls.has(key)) return false;
+        seenUrls.add(key);
+        return true;
+      }).slice(0, 2);
+
       const collected = [];
+      let loadedAnyMonth = false;
       for (const aUrl of latestUrls) {
         const safeUrl = safeHttpsUrl(aUrl);
         if (!safeUrl) continue;
         try {
           const monthData = await fetchJson(safeUrl);
+          loadedAnyMonth = true;
           if (monthData && Array.isArray(monthData.games)) {
-            const validGames = monthData.games.filter(
-              g => g && g.pgn && (!g.rules || g.rules === "chess") && g.white && g.black
-            );
-            collected.push(...validGames);
+            collected.push(...monthData.games);
           }
           if (collected.length >= MAX_RECENT_GAMES) break;
-        } catch (_) {}
+        } catch (err) {
+          if (err && err.status === 429) throw err;
+        }
       }
 
       if (token !== state.syncToken) return;
 
-      recentGames = parseRecentGames(collected, clean);
+      recentGames = (loadedAnyMonth || state.username !== clean)
+        ? parseRecentGames(collected, clean)
+        : state.recentGames;
       state.username = typeof profileRaw.username === "string"
         ? profileRaw.username.toLowerCase()
         : clean;
