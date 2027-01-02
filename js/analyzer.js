@@ -1014,10 +1014,20 @@ function persistGames() {
             </div>
           `);
         }
+        const prevScrollTop = listEl.scrollTop;
         listEl.innerHTML = rows.join("");
+        listEl.scrollTop = prevScrollTop;
 
         const activeBtn = listEl.querySelector(".move-btn.active");
-        if (activeBtn) activeBtn.scrollIntoView({ block: "nearest" });
+        if (activeBtn && listEl.scrollHeight > listEl.clientHeight) {
+          const btnRect = activeBtn.getBoundingClientRect();
+          const listRect = listEl.getBoundingClientRect();
+          if (btnRect.top < listRect.top) {
+            listEl.scrollTop -= (listRect.top - btnRect.top) + 4;
+          } else if (btnRect.bottom > listRect.bottom) {
+            listEl.scrollTop += (btnRect.bottom - listRect.bottom) + 4;
+          }
+        }
       }
 
       function renderNavButtons() {
