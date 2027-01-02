@@ -250,7 +250,10 @@ function persistGames() {
         accuracy: { white: null, black: null, eloWhite: null, eloBlack: null },
         variant: null, // { basePly, title, note, positions: [], moves: [], step: 0, evalWhite: 0, mateIn: null }
         engineResult: null,
-        showEngineArrow: false,
+        showEngineArrow: (() => {
+        try { return localStorage.getItem("chess_hub_engine_arrow_v1") !== "0"; }
+        catch (_) { return true; }
+      })(),
         analyzing: false,
         cancelToken: 0,
         drill: {
@@ -424,7 +427,7 @@ function persistGames() {
               mateIn = rec.mateBefore ?? null;
             }
           }
-        } else if (state.engineResult && state.showEngineArrow) {
+        } else if (state.engineResult) {
           cpWhite = state.engineResult.scoreWhite;
           mateIn = state.engineResult.mateIn;
         } else if (state.variant) {
@@ -1048,7 +1051,6 @@ function persistGames() {
       function clearLiveEngineDisplay() {
         engineReqToken++;
         state.engineResult = null;
-        state.showEngineArrow = false;
         el("an-engineOutput").style.display = "none";
         el("an-btnEngineArrow").style.display = "none";
         el("an-btnEngineArrow").classList.remove("active");
@@ -1389,13 +1391,12 @@ function persistGames() {
             return;
           }
           state.engineResult = res;
-          state.showEngineArrow = true;
           const statusTxt = `Głęb. ${res.depth} • ${res.elapsedMs} ms`;
           el("an-engineStatus").textContent = statusTxt;
           if (drillEngSt) drillEngSt.textContent = statusTxt;
           el("an-engineOutput").style.display = "flex";
           el("an-btnEngineArrow").style.display = "inline-flex";
-          el("an-btnEngineArrow").classList.add("active");
+          el("an-btnEngineArrow").classList.toggle("active", state.showEngineArrow);
 
           el("an-engineBestMove").textContent = res.bestSan ? `Najlepszy: ${res.bestSan}` : "Brak legalnych ruchów";
           el("an-engineEvalPill").textContent = formatEval(res.scoreWhite, res.mateIn);
@@ -3327,11 +3328,12 @@ function persistGames() {
 
         el("an-btnRunEngine").addEventListener("click", runLiveEngine);
         el("an-btnEngineArrow").addEventListener("click", () => {
-          state.showEngineArrow = !state.showEngineArrow;
-          el("an-btnEngineArrow").classList.toggle("active", state.showEngineArrow);
-          renderEvalBar();
-          renderBoard();
-        });
+        state.showEngineArrow = !state.showEngineArrow;
+        try { localStorage.setItem("chess_hub_engine_arrow_v1", state.showEngineArrow ? "1" : "0"); } catch (_) {}
+        el("an-btnEngineArrow").classList.toggle("active", state.showEngineArrow);
+        renderEvalBar();
+        renderBoard();
+      });
 
         el("an-btnExitVariant").addEventListener("click", exitVariant);
         el("an-btnDeepenVariant").addEventListener("click", deepenVariant);
